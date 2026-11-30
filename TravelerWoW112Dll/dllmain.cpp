@@ -16,6 +16,7 @@
 #include "healing_observer.h"
 #include "loot_observer.h"
 #include "chat_observer.h"
+#include "guild_observer.h"
 
 // 定义获取玩家GUID的函数指针类型
 typedef unsigned long long(__cdecl* GetPlayerGuidFunc)();
@@ -1992,6 +1993,25 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 }
 
 std::string HealingMemoryCommand(const std::string& input) {
+    if (input == "guild_refresh" || input == "guild_roster") {
+        if (!HealingRuntimeMatches() || !GetLocalPlayer())
+            return R"({"ok":false,"error":"game Lua runtime or player unavailable"})";
+        double ready = 0;
+        if (!ReadHealingLuaGlobal("Traveler112GuildReady", &ready, nullptr, 0) || ready != 1) {
+            if (!ExecuteLuaOnMainThread(kGuildObserverLua)
+                || !ReadHealingLuaGlobal("Traveler112GuildReady", &ready, nullptr, 0) || ready != 1)
+                return R"({"ok":false,"error":"guild observer unavailable"})";
+        }
+        const char* script = input == "guild_refresh"
+            ? "Traveler112GuildResult=nil; Traveler112GuildRefresh()"
+            : "Traveler112GuildResult=nil; Traveler112GuildRead()";
+        if (!ExecuteLuaOnMainThread(script))
+            return R"({"ok":false,"error":"guild command dispatch failed"})";
+        std::vector<char> result(256 * 1024);
+        if (!ReadHealingLuaGlobal("Traveler112GuildResult", nullptr, result.data(), result.size()))
+            return R"({"ok":false,"error":"guild result unavailable"})";
+        return result.data();
+    }
     if (input == "luaquery") return ExecuteHealingLuaQuery("");
     if (input.compare(0, 9, "luaquery ") == 0) return ExecuteHealingLuaQuery(input.substr(9));
     if (input == "enemies" || input.compare(0, 8, "enemies ") == 0) return ReadHealingEnemies(input);
@@ -2652,6 +2672,10 @@ std::string HandleRouteCommand(const std::string& input) {
         if (input != "chat start" && input.compare(0, 10, "chat poll ") != 0)
             return "error: use chat start or chat poll <sequence>";
         return DispatchHealingMemory(input);
+    }
+    if (command == "guild_refresh" || command == "guild_roster") {
+        if (!routeName.empty()) return R"({"ok":false,"error":"guild commands take no arguments"})";
+        return DispatchHealingMemory(command);
     }
     if (command == "luaquery" || command == "enemies" || command == "healstate" || command == "spells" || command == "cooldown" || command == "calibrate" || command == "calibrate_class") {
         return DispatchHealingMemory(input);
