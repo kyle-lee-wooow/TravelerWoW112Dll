@@ -94,6 +94,18 @@ def stopmove(pid: int) -> str:
     return command(pid, "stopmove")
 
 
+def backto(pid: int, x: float, y: float, facing: float | None = None) -> str:
+    """Backward waypoint, facing in radians [0, 2*pi). See STRATHOLME_PIPE.md."""
+    if not math.isfinite(x) or not math.isfinite(y):
+        raise ValueError("Coordinates must be finite")
+    text = f"backto {x:.9g} {y:.9g}"
+    if facing is not None:
+        if not math.isfinite(facing) or not 0 <= facing < math.tau:
+            raise ValueError("Facing must be in [0, 2*pi)")
+        text += f" {facing:.9g}"
+    return command(pid, text)
+
+
 def jump(pid: int) -> str:
     """Dispatch native Jump on this client's main thread, independent of focus."""
     return command(pid, "jump")

@@ -1263,6 +1263,33 @@ ULONGLONG g_lootStarted = 0, g_lootLastTick = 0;
 bool g_lootPending = false;
 uint64_t g_lootPlayer = 0;
 std::string g_lootStatus = "idle";
+unsigned g_lootInterval = 200, g_lootLimit = 20, g_lootRound = 0;
+float g_lootRadius = 4.5f;
+bool g_lootContinue = false;
+unsigned g_lootSucceeded = 0, g_lootFailed = 0;
+std::unordered_map<std::string, unsigned> g_lootFailures;
+
+void RecordLootFailure(const std::string& reason) {
+    ++g_lootFailed;
+    ++g_lootFailures[reason];
+}
+
+std::string LootStatusJson() {
+    std::ostringstream json;
+    json << "{\"running\":" << (g_lootAll.load() || g_lootPending ? "true" : "false")
+        << ",\"attempted\":" << g_lootAttempted.size()
+        << ",\"processed\":" << g_lootSucceeded + g_lootFailed
+        << ",\"succeeded\":" << g_lootSucceeded << ",\"failed\":" << g_lootFailed
+        << ",\"reason\":" << HealingJsonString(g_lootStatus) << ",\"failures\":{";
+    bool first = true;
+    for (const auto& failure : g_lootFailures) {
+        if (!first) json << ',';
+        first = false;
+        json << HealingJsonString(failure.first) << ':' << failure.second;
+    }
+    json << "}}";
+    return json.str();
+}
 
 bool EnsureNearbyLootLua() {
     if (!HealingRuntimeMatches()) return false;
@@ -1273,6 +1300,7 @@ bool EnsureNearbyLootLua() {
 }
 
 void StopNearbyLoot(const char* reason) {
+    if (g_lootPending) RecordLootFailure(reason);
     g_lootAll.store(false);
     g_lootPending = false;
     g_lootStatus = reason;
@@ -1305,27 +1333,47 @@ bool CallLootUnit(void* object) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+int __fastcall LootEnumerationCallback(int, int, uint64_t guid) { return FindNearbyLoot(guid, 0); }
+
+bool EnumerateLootCorpses() {
+    const unsigned char expected[] = {0xA1,0x14,0x14,0xB4,0,0x53,0x8B,0x98,0xAC,0,0,0};
+    unsigned char actual[sizeof(expected)]{};
+    if (!ReadHealingMemory(0x468380, actual, sizeof(actual)) || memcmp(actual, expected, sizeof(expected))) return false;
+    __try {
+        reinterpret_cast<int(__fastcall*)(void*, int)>(0x468380)(reinterpret_cast<void*>(LootEnumerationCallback), 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 std::string LootNearbyOnce() {
     if (!ReadHealingPosition(GetLocalPlayer(), g_lootOrigin)) return "error: player unavailable";
     g_lootBest = 0;
-    g_lootDistance = 4.5f;
-    EnumerateVisibleObjects(reinterpret_cast<void*>(FindNearbyLoot), 0);
+    g_lootDistance = g_lootRadius;
+    if (!EnumerateLootCorpses()) return "error: corpse enumeration unavailable";
     if (!g_lootBest) return "empty";
     void* object = HealingObjectByGuid(g_lootBest);
-    if (!ExecuteLuaOnMainThread("Traveler112LootState=1; Traveler112LootItems=0; Traveler112LootActive=1"))
+    if (!ExecuteLuaOnMainThread("Traveler112LootState=1; Traveler112LootItems=0; Traveler112LootActive=1; Traveler112LootComplete=0; Traveler112LootFailure=nil"))
         return "error: loot observer failed";
-    if (!object || !CallLootUnit(object)) return "error: loot interaction failed or unsupported client";
     g_lootAttempted.push_back(g_lootBest);
+    ++g_lootRound;
+    if (!object || !CallLootUnit(object)) {
+        RecordLootFailure(object ? "interaction_failed" : "disappeared");
+        ExecuteLuaOnMainThread("Traveler112LootActive=0");
+        return "error: loot interaction failed or unsupported client";
+    }
     g_lootPending = true;
     g_lootLastTick = GetTickCount64();
     g_lootStatus = "waiting_for_loot";
     return "ok";
 }
 
-std::string StartNearbyLoot(bool all) {
+std::string StartNearbyLoot(bool all, unsigned interval = 200, unsigned limit = 20, float radius = 4.5f, bool continuous = false) {
     if (!EnsureNearbyLootLua()) return "error: loot observer unavailable";
     if (g_lootPending || g_lootAll.load()) return "error: loot already running; use lootnear stop";
     g_lootAttempted.clear();
+    g_lootSucceeded = g_lootFailed = g_lootRound = 0;
+    g_lootFailures.clear();
+    g_lootInterval = interval; g_lootLimit = limit; g_lootRadius = radius; g_lootContinue = continuous;
     g_lootPlayer = GetPlayerGuid();
     g_lootStarted = GetTickCount64();
     const std::string result = LootNearbyOnce();
@@ -1343,23 +1391,54 @@ void TickNearbyLoot() {
     if (ReadHealingLuaGlobal("Traveler112LootRequest", &request, nullptr, 0) && request != 0) {
         ExecuteLuaOnMainThread("Traveler112LootRequest=0");
         if (request == 3) StopNearbyLoot("stopped");
-        else if (!g_lootPending && !g_lootAll.load()) StartNearbyLoot(request == 2);
+        else if (!g_lootPending && !g_lootAll.load()) {
+            double interval = 200, limit = 20, radius = 4.5, continuous = 0;
+            ReadHealingLuaGlobal("Traveler112LootInterval", &interval, nullptr, 0);
+            ReadHealingLuaGlobal("Traveler112LootLimit", &limit, nullptr, 0);
+            ReadHealingLuaGlobal("Traveler112LootRadius", &radius, nullptr, 0);
+            ReadHealingLuaGlobal("Traveler112LootContinue", &continuous, nullptr, 0);
+            if (interval >= 50 && interval <= 5000 && limit >= 1 && limit <= 200 && radius >= 0.5 && radius <= 40)
+                StartNearbyLoot(request == 2, static_cast<unsigned>(interval), static_cast<unsigned>(limit), static_cast<float>(radius), continuous == 1);
+            else g_lootStatus = "invalid_parameters";
+        }
     }
     if (!g_lootPending && !g_lootAll.load()) return;
-    if (now - g_lootStarted > 30000) { StopNearbyLoot("timeout"); return; }
+    if (!g_lootContinue && now - g_lootStarted > 30000) { StopNearbyLoot("timeout"); return; }
     if (g_lootPending) {
         double state = 0;
         if (!ReadHealingLuaGlobal("Traveler112LootState", &state, nullptr, 0)) { StopNearbyLoot("observer_read_failed"); return; }
-        if (state == 3) { g_lootPending = false; ExecuteLuaOnMainThread("Traveler112LootActive=0"); }
+        char failure[128]{};
+        ReadHealingLuaGlobal("Traveler112LootFailure", nullptr, failure, sizeof(failure));
+        if (failure[0]) {
+            if (!strcmp(failure, "inventory_full")) { StopNearbyLoot("inventory_full"); return; }
+            RecordLootFailure(failure); g_lootPending = false;
+            ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
+        }
+        else if (state == 3) {
+            double complete = 0;
+            ReadHealingLuaGlobal("Traveler112LootComplete", &complete, nullptr, 0);
+            if (complete == 1) ++g_lootSucceeded; else RecordLootFailure("closed_with_items");
+            g_lootPending = false; ExecuteLuaOnMainThread("Traveler112LootActive=0");
+        }
         else {
             // Wait for the server/window instead of overwriting its current corpse.
-            if (now - g_lootLastTick > 3000) StopNearbyLoot(state == 2 ? "loot_window_blocked" : "no_loot_response");
+            if (now - g_lootLastTick > 3000) {
+                if (!g_lootContinue) StopNearbyLoot(state == 2 ? "loot_window_blocked" : "no_loot_response");
+                else {
+                    RecordLootFailure(!HealingObjectByGuid(g_lootBest) ? "disappeared" : state == 2 ? "loot_window_blocked" : "no_loot_response");
+                    g_lootPending = false;
+                    ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
+                }
+            }
             return;
         }
     }
     if (!g_lootAll.load()) { g_lootStatus = "completed"; return; }
-    if (g_lootAttempted.size() >= 20) { StopNearbyLoot("limit_20_reached"); return; }
-    if (now - g_lootLastTick < 200) return;
+    if (g_lootRound >= g_lootLimit) {
+        if (!g_lootContinue) { StopNearbyLoot("limit_reached"); return; }
+        g_lootRound = 0;
+    }
+    if (now - g_lootLastTick < g_lootInterval) return;
     const std::string result = LootNearbyOnce();
     if (result != "ok") StopNearbyLoot(result == "empty" ? "completed" : "interaction_failed");
 }
@@ -1375,6 +1454,7 @@ uint64_t HealingUnitGuid(const char* token) {
 }
 
 std::string QuoteHealingLua(const std::string& value);
+#include "backward_control.h"
 
 struct HealingTargetSnapshot {
     uint64_t guid{};
@@ -1810,6 +1890,8 @@ std::string ReadHealingState() {
     json << ",\"x\":" << (positionValid ? std::to_string(ownPosition.x) : "null")
         << ",\"y\":" << (positionValid ? std::to_string(ownPosition.y) : "null")
         << ",\"z\":" << (positionValid ? std::to_string(ownPosition.z) : "null");
+    float facing = 0;
+    json << ",\"facing\":" << (BackwardControl::facing(facing) ? std::to_string(facing) : "null");
     AppendHealingUnitControl(json, player);
     AppendHealingMovement(json, player);
     AppendHealingLos(json, ownPosition, ownPosition, positionValid);
@@ -1993,6 +2075,7 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 }
 
 std::string HealingMemoryCommand(const std::string& input) {
+    if (input == "backto" || input.compare(0, 7, "backto ") == 0) return BackwardControl::start(input);
     if (input == "guild_refresh" || input == "guild_roster") {
         if (!HealingRuntimeMatches() || !GetLocalPlayer())
             return R"({"ok":false,"error":"game Lua runtime or player unavailable"})";
@@ -2084,6 +2167,7 @@ std::string HealingMemoryCommand(const std::string& input) {
 #endif
     }
     if (input == "stopmove") {
+        BackwardControl::stop("stopped", true);
         g_playing.store(false);
         Vector3 current{};
         if (!ReadHealingPosition(GetLocalPlayer(), current)) return "error: player position unavailable";
@@ -2101,14 +2185,24 @@ std::string HealingMemoryCommand(const std::string& input) {
         if (!ReadHealingPosition(GetLocalPlayer(), destination)) return "error: player position unavailable";
         destination.x = x;
         destination.y = y;
+        BackwardControl::stop("moveto", true);
         // One-shot CTM: no maintenance loop may reassert after manual input.
         return ExecuteClickToMoveOnMainThread(ClickToMoveType::Move, destination)
             ? "ok" : "error: moveto failed";
     }
     if (input == "lootnear stop") { StopNearbyLoot("stopped"); return "ok"; }
-    if (input == "lootnear status") return "{\"running\":" + std::string(g_lootAll.load() || g_lootPending ? "true" : "false")
-        + ",\"attempted\":" + std::to_string(g_lootAttempted.size()) + ",\"reason\":" + HealingJsonString(g_lootStatus) + "}";
+    if (input == "lootnear status") return LootStatusJson();
     if (input == "lootnear" || input == "lootnear all") return StartNearbyLoot(input == "lootnear all");
+    if (input.compare(0, 13, "lootnear all ") == 0) {
+        std::istringstream args(input.substr(13));
+        unsigned interval = 0, limit = 0;
+        float radius = 0;
+        std::string extra;
+        if (!(args >> interval >> limit >> radius) || (args >> extra) || interval < 50 || interval > 5000
+            || limit < 1 || limit > 200 || !std::isfinite(radius) || radius < 0.5f || radius > 40)
+            return "error: use lootnear all <interval_ms 50-5000> <max_count 1-200> <radius 0.5-40>";
+        return StartNearbyLoot(true, interval, limit, radius, true);
+    }
     if (input == "stopfollow") {
         const int result = ExecuteNativeStopFollow();
         if (result == 1) return "error: movement function unavailable";
@@ -2336,6 +2430,7 @@ LRESULT CALLBACK ClickToMoveMainThreadHook(int code, WPARAM wParam, LPARAM lPara
     if (code >= 0) {
         const CWPSTRUCT* message = reinterpret_cast<const CWPSTRUCT*>(lParam);
         if (message && message->message == kLootTickMessage) {
+            BackwardControl::tick();
             TickGroundSpeed();
             TickNearbyLoot();
             TickHealingTargetDisplay();
@@ -2344,6 +2439,7 @@ LRESULT CALLBACK ClickToMoveMainThreadHook(int code, WPARAM wParam, LPARAM lPara
             if (now - lastChatCheck >= 1000) { lastChatCheck = now; EnsureChatObserver(); }
         }
         if (message != nullptr && message->message == kClickToMoveMessage) {
+            BackwardControl::stop("ctm_replaced", true);
             ClickToMoveType type = ClickToMoveType::Stop;
             Vector3 position{};
             bool pending = false;
@@ -2600,24 +2696,33 @@ void RecordRoutePoint() {
 
 DWORD WINAPI RouteRecorderThread(LPVOID) {
     InitializeMainThreadDispatcher();
+    ULONGLONG lastRouteTick = 0;
     while (g_routeThreadRunning.load()) {
         if (g_wowWindow) {
             DWORD_PTR ignored = 0;
             SendMessageTimeoutW(g_wowWindow, kLootTickMessage, 0, 0,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &ignored);
         }
-        if (g_recording.load()) {
-            RecordRoutePoint();
+        const ULONGLONG now = GetTickCount64();
+        if (now - lastRouteTick >= 200) {
+            lastRouteTick = now;
+            if (g_recording.load()) {
+                RecordRoutePoint();
+            }
+            if (g_playing.load()) {
+                UpdatePlayback();
+            }
+            if (g_fishing.load()) {
+                IssueFishingTick();
+            }
         }
-        if (g_playing.load()) {
-            UpdatePlayback();
-        }
-        if (g_fishing.load()) {
-            IssueFishingTick();
-        }
-        Sleep(200);
+        Sleep(20);
     }
     if (g_mainThreadHook != nullptr) {
+        if (BackwardControl::inputHook) {
+            UnhookWindowsHookEx(BackwardControl::inputHook);
+            BackwardControl::inputHook = nullptr;
+        }
         UnhookWindowsHookEx(g_mainThreadHook);
         g_mainThreadHook = nullptr;
     }
@@ -2642,6 +2747,7 @@ std::string HandleRouteCommand(const std::string& input) {
     std::string routeName;
     parser >> command >> routeName;
     if (command == "testpos") return DispatchHealingMemory(input);
+    if (command == "backto") return DispatchHealingMemory(input);
     if (command == "moveto") {
         // Preserve arguments; parse and read current Z on the game main thread.
         const size_t start = input.find_first_of(" \t");
@@ -2653,6 +2759,7 @@ std::string HandleRouteCommand(const std::string& input) {
         return DispatchHealingMemory("stopmove");
     }
     if (command == "lootnear") {
+        if (routeName == "all") return DispatchHealingMemory(input);
         if (!routeName.empty() && routeName != "all" && routeName != "stop" && routeName != "status")
             return "error: use lootnear [all|stop|status]";
         std::string extra;

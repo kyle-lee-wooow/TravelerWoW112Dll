@@ -46,5 +46,36 @@ class LootTests(unittest.TestCase):
         self.assertEqual(self.g.Traveler112LootActive,0)
         self.assertEqual(self.g.Traveler112LootRequest,0)
 
+    def test_configurable_request_and_legacy_defaults(self):
+        self.g.TravelerLoot('all',100,40,8)
+        self.assertEqual(self.g.Traveler112LootInterval,100)
+        self.assertEqual(self.g.Traveler112LootLimit,40)
+        self.assertEqual(self.g.Traveler112LootRadius,8)
+        self.assertEqual(self.g.Traveler112LootContinue,1)
+        self.g.TravelerLoot('all')
+        self.assertEqual(self.g.Traveler112LootInterval,200)
+        self.assertEqual(self.g.Traveler112LootLimit,20)
+        self.assertEqual(self.g.Traveler112LootContinue,0)
+
+    def test_invalid_parameters_do_not_publish_request(self):
+        for args in [('all',0,40,8),('all',100,0,8),('all',100,40,float('nan')),
+                     ('all',100.5,40,8),('all',100,40.5,8),('one',100,40,8)]:
+            with self.assertRaises(Exception): self.g.TravelerLoot(*args)
+            self.assertEqual(self.g.Traveler112LootRequest,0)
+
+    def test_closing_window_does_not_imply_success(self):
+        self.g.Traveler112LootActive=1
+        self.g.Traveler112LootComplete=0
+        self.event('LOOT_OPENED')
+        self.event('LOOT_CLOSED')
+        self.assertEqual(self.g.Traveler112LootComplete,0)
+
+    def test_inventory_full_is_reported(self):
+        self.g.Traveler112LootActive=1
+        self.g.ERR_INV_FULL='Bag full'
+        self.g.arg1='Bag full'
+        self.event('UI_ERROR_MESSAGE')
+        self.assertEqual(self.g.Traveler112LootFailure,'inventory_full')
+
 
 if __name__=='__main__': unittest.main()

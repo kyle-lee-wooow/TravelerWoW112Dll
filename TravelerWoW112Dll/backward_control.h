@@ -1,0 +1,141 @@
+#pragma once
+
+// Included after the main-thread memory/Lua helpers in dllmain.cpp.
+namespace BackwardControl {
+constexpr float tau = 6.283185307179586f;
+bool active = false;
+bool haveTarget = false;
+bool explicitHeading = false;
+uint64_t owner = 0;
+uintptr_t ownerObject = 0;
+Vector3 destination{};
+float heading = 0;
+std::string status = "idle";
+HHOOK inputHook = nullptr;
+
+bool facing(float& value) {
+    const unsigned char expected[] = {0xD9,0x86,0xC4,0x09,0,0};
+    unsigned char actual[sizeof(expected)]{};
+    return ReadHealingMemory(0x600CE3, actual, sizeof(actual))
+        && !memcmp(expected, actual, sizeof(expected))
+        && GetLocalPlayer()
+        && ReadHealingMemory(reinterpret_cast<uintptr_t>(GetLocalPlayer()) + 0x9C4, &value, 4)
+        && std::isfinite(value) && value >= 0 && value < tau;
+}
+
+bool setFacing(float value) {
+    // Local client disassembly: CMovement at object+0x9A8, orientation at +0x1C.
+    // This setter also notifies the movement system (0x7C5CD0).
+    const unsigned char expected[] = {0x55,0x8B,0xEC,0x56,0x8B,0xF1,0xD9,0x46,0x1C};
+    unsigned char actual[sizeof(expected)]{};
+    if (!ReadHealingMemory(0x7C6F30, actual, sizeof(actual)) || memcmp(expected, actual, sizeof(expected))) return false;
+    __try {
+        void* player = GetLocalPlayer();
+        if (!player) return false;
+        reinterpret_cast<void(__thiscall*)(void*, float)>(0x7C6F30)(
+            reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(player) + 0x9A8), value);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void stop(const char* reason, bool forget = false) {
+    if (active) ExecuteLuaOnMainThread("MoveBackwardStop()");
+    active = false;
+    if (forget) haveTarget = false;
+    status = reason;
+}
+
+LRESULT CALLBACK input(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && wParam == PM_REMOVE && active) {
+        const MSG* message = reinterpret_cast<const MSG*>(lParam);
+        if (message->message == WM_KEYDOWN || message->message == WM_SYSKEYDOWN) {
+            const UINT key = static_cast<UINT>(message->wParam);
+            char binding[64]{};
+            if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) { binding[0] = static_cast<char>(key); }
+            else if (key >= VK_F1 && key <= VK_F24) sprintf_s(binding, "F%u", key - VK_F1 + 1);
+            else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) sprintf_s(binding, "NUMPAD%u", key - VK_NUMPAD0);
+            else if (key == VK_UP) strcpy_s(binding, "UP");
+            else if (key == VK_DOWN) strcpy_s(binding, "DOWN");
+            else if (key == VK_LEFT) strcpy_s(binding, "LEFT");
+            else if (key == VK_RIGHT) strcpy_s(binding, "RIGHT");
+            else if (key == VK_SPACE) strcpy_s(binding, "SPACE");
+            if (binding[0]) {
+                std::string name;
+                if (GetKeyState(VK_CONTROL) & 0x8000) name += "CTRL-";
+                if (GetKeyState(VK_MENU) & 0x8000) name += "ALT-";
+                if (GetKeyState(VK_SHIFT) & 0x8000) name += "SHIFT-";
+                name += binding;
+                const std::string script = "local a=GetBindingAction(" + QuoteHealingLua(name) +
+                    "); Traveler112ManualMove=(a=='MOVEFORWARD' or a=='MOVEBACKWARD' or a=='STRAFELEFT' or "
+                    "a=='STRAFERIGHT' or a=='TURNLEFT' or a=='TURNRIGHT' or a=='JUMP' or a=='TOGGLEAUTORUN') and 1 or 0";
+                double cancel = 0;
+                if (ExecuteLuaOnMainThread(script.c_str())
+                    && ReadHealingLuaGlobal("Traveler112ManualMove", &cancel, nullptr, 0) && cancel == 1)
+                    stop("manual_input");
+            }
+        }
+        if ((message->message == WM_LBUTTONDOWN && (GetKeyState(VK_RBUTTON) & 0x8000))
+            || message->message == WM_RBUTTONDOWN || message->message == WM_KILLFOCUS)
+            stop("manual_input");
+    }
+    return CallNextHookEx(inputHook, code, wParam, lParam);
+}
+
+std::string start(const std::string& inputText) {
+    std::istringstream args(inputText);
+    std::string command, extra;
+    float x = 0, y = 0, requestedHeading = 0;
+    args >> command;
+    if (!(args >> x >> y) || !std::isfinite(x) || !std::isfinite(y)) return "error: use backto <x> <y> [facing]";
+    args >> std::ws;
+    const bool supplied = !args.eof();
+    if (supplied && (!(args >> requestedHeading) || (args >> extra)
+        || !std::isfinite(requestedHeading) || requestedHeading < 0 || requestedHeading >= tau))
+        return "error: facing must be radians in [0, 2*pi)";
+    if (haveTarget && owner == GetPlayerGuid() && ownerObject == reinterpret_cast<uintptr_t>(GetLocalPlayer())
+        && destination.x == x && destination.y == y
+        && explicitHeading == supplied && (!supplied || std::fabs(requestedHeading - heading) < 0.00001f))
+        return "ok"; // Completed/cancelled duplicates also stay stopped.
+    Vector3 current{};
+    float currentHeading = 0;
+    if (!ReadHealingPosition(GetLocalPlayer(), current) || !facing(currentHeading)) return "error: player position or facing unavailable";
+    if (!supplied) requestedHeading = currentHeading;
+    const float dx = x - current.x, dy = y - current.y;
+    const float distance = std::hypot(dx, dy);
+    if (!std::isfinite(distance)) return "error: invalid destination";
+    // Fixed orientation permits a backwards ray, not an arbitrary path or a sideways goal.
+    const float lateral = std::fabs(dx * std::sin(requestedHeading) - dy * std::cos(requestedHeading));
+    const float behind = -(dx * std::cos(requestedHeading) + dy * std::sin(requestedHeading));
+    if (distance > 0.5f && (behind <= 0 || lateral > 0.5f)) return "error: destination is not on the backward ray";
+    const Vector3 goal{x, y, current.z};
+    if (distance > 0.5f) {
+        const int clear = EstimateHealingLos(current, goal);
+        if (clear < 0) return "error: destination collision check unavailable";
+        if (!clear) return "error: destination blocked by scene geometry";
+    }
+    if (g_playing.load() || g_fishing.load()) return "error: stop route playback and fishing first";
+    if (!inputHook) inputHook = SetWindowsHookExW(WH_GETMESSAGE, input, nullptr, GetCurrentThreadId());
+    if (!inputHook) return "error: manual-input hook unavailable";
+    stop("replaced", true);
+    if (!ExecuteClickToMoveOnMainThread(ClickToMoveType::Stop, current) || !setFacing(requestedHeading))
+        return "error: movement or facing unavailable";
+    destination = {x, y, current.z}; heading = requestedHeading; explicitHeading = supplied;
+    owner = GetPlayerGuid(); ownerObject = reinterpret_cast<uintptr_t>(GetLocalPlayer()); haveTarget = true;
+    if (distance <= 0.5f) { status = "arrived"; return "ok"; }
+    if (!ExecuteLuaOnMainThread("MoveBackwardStart()")) { haveTarget = false; return "error: backward movement failed"; }
+    active = true; status = "moving";
+    return "ok";
+}
+
+void tick() {
+    if (!active) return;
+    Vector3 current{};
+    if (GetPlayerGuid() != owner || reinterpret_cast<uintptr_t>(GetLocalPlayer()) != ownerObject
+        || !ReadHealingPosition(GetLocalPlayer(), current)) { stop("player_changed", true); return; }
+    const float dx = destination.x - current.x, dy = destination.y - current.y;
+    const float remaining = -(dx * std::cos(heading) + dy * std::sin(heading));
+    if (std::hypot(dx, dy) <= 0.5f || remaining <= 0) { stop("arrived"); return; }
+    if (std::fabs(dx * std::sin(heading) - dy * std::cos(heading)) > 1.0f) { stop("off_path"); return; }
+    if (!setFacing(heading)) stop("facing_failed");
+}
+}

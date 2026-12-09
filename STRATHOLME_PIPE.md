@@ -1,0 +1,83 @@
+# Stratholme movement and loot pipe
+
+Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
+
+## Movement
+
+- `backto <x> <y> [facing]` returns `ok` or `error: ...`. Coordinates are raw
+  world X/Y, without target-distance fitting. Facing is radians in [0, 2*pi),
+  zero along +X, positive towards +Y. `healstate.player.facing` uses the same
+  value and is null when the guarded read fails.
+- Omitting facing captures the initial heading. The destination must lie behind
+  the player on that heading, within 0.5 world units of its ray. Otherwise the
+  command rejects it. Fixed-facing backward movement cannot reach arbitrary
+  sideways waypoints. Scene collision ray failure or blockage also rejects it.
+  This checks line obstruction, not terrain navigation or server reachability.
+- The client movement setter and Lua backward start/stop run on the game thread.
+  A 20ms maintenance request checks arrival, passed-waypoint and lateral drift,
+  and maintains heading. Arrival threshold is 0.5 world units. Actual scheduling
+  and high-speed stopping accuracy require game testing.
+- Repeating the same target and heading continues the current action. After
+  arrival or manual cancellation the same command stays stopped. Send stopmove
+  to clear the remembered target before deliberately restarting it.
+- A valid new backto replaces the old target. moveto and stopmove cancel it.
+  Invalid commands preserve the current operation. Route playback/fishing must
+  be stopped before starting backto.
+- Manual keyboard movement uses GetBindingAction for letters, digits, arrows,
+  Space, function keys and numpad digits, including modifiers. Right mouse press
+  or both mouse buttons cancels conservatively. Exotic mouse/key bindings and
+  non-window input sources still require validation. Cancellation releases the
+  backward action before the original message proceeds, without reasserting it.
+- Character/object changes stop the action. No player target selection occurs.
+
+## Loot parameters and status
+
+Legacy `TravelerLoot("all")`, `TravelerLoot("one")`, `TravelerLoot("stop")`
+retain 200ms / 20-corpse / 4.5-unit defaults and their bounded batch behavior.
+
+Extended Lua call:
+
+```lua
+TravelerLoot("all", 100, 40, 4.5)
+```
+
+Equivalent pipe command:
+
+```text
+lootnear all 100 40 4.5
+```
+
+Parameters are interval_ms 50–5000 (integer), per-round max_count 1–200 (integer),
+and scan radius 0.5–40 (finite world units). All three must be supplied together.
+Extended batches continue into subsequent rounds until no unattempted lootable
+corpses remain, stop is requested, player changes or a terminal error occurs.
+Already attempted corpses are not retried automatically. The radius controls
+selection only; it does not extend server interaction range or move the player.
+
+`lootnear stop` stops; `lootnear status` reads:
+
+```json
+{"running":false,"attempted":3,"processed":3,"succeeded":2,"failed":1,"reason":"completed","failures":{"inventory_full":1}}
+```
+
+Counters reset at the start of an accepted batch. attempted counts selected
+corpses, processed=succeeded+failed, and any pending corpse is not processed yet.
+Success requires observing an empty loot window and its closure. Merely closing
+a window does not imply success. Reasons can include inventory_full,
+out_of_range, disappeared, game_error, closed_with_items, loot_window_blocked,
+no_loot_response, interaction_failed, stopped, logged_out and character_changed.
+Unknown server failures remain game_error/no_loot_response, not guessed causes.
+Corpses outside the scan radius are not attempted or counted as failures.
+Inventory-full stops a batch. Extended mode skips timed-out corpses after 3s.
+The legacy overall 30s timeout remains for legacy calls.
+
+## Verification status
+
+Release x86 compiled. Lua observer tests cover old defaults, parameter limits,
+success vs manual closure, and inventory-full reporting. Native facing read and
+setter signatures were checked against the local client executable. Runtime
+movement, high-speed arrival, input handling and server loot responses remain
+unverified in game. No running WoW process was available during implementation.
+The requested full-run enemies stability check also remains outstanding.
+Existing enemies hostile/tapped remain null; no dead/lootable protocol fields
+were added. This delivery does not establish enemies polling as crash-free.
