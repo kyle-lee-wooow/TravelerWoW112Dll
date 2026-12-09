@@ -8,14 +8,18 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   world X/Y, without target-distance fitting. Facing is radians in [0, 2*pi),
   zero along +X, positive towards +Y. `healstate.player.facing` uses the same
   value and is null when the guarded read fails.
-- Omitting facing captures the initial heading. The destination must lie behind
-  the player on that heading, within 0.5 world units of its ray. Otherwise the
-  command rejects it. Fixed-facing backward movement cannot reach arbitrary
-  sideways waypoints. Scene collision ray failure or blockage also rejects it.
+- Omitting facing captures the initial heading and requires a destination within
+  0.5 world units of its backward ray. Explicit facing allows short arc segments,
+  with the destination in the backward half-plane of the requested heading.
+  Scene collision ray failure or blockage also rejects it.
   This checks line obstruction, not terrain navigation or server reachability.
 - The client movement setter and Lua backward start/stop run on the game thread.
-  A 20ms maintenance request checks arrival, passed-waypoint and lateral drift,
-  and maintains heading. Arrival threshold is 0.5 world units. Actual scheduling
+  A 20ms maintenance request checks arrival and crossing the waypoint end plane.
+  Heading moves towards the requested value along the shortest angular path,
+  at no more than pi/6 radians (30 degrees) per second. Tick elapsed time is
+  capped at 20ms so delayed ticks cannot accumulate a sudden turn. A new segment
+  updates the target without stopping/restarting backward motion or snapping
+  facing. Arrival threshold is 0.5 world units. Actual scheduling
   and high-speed stopping accuracy require game testing.
 - Repeating the same target and heading continues the current action. After
   arrival or manual cancellation the same command stays stopped. Send stopmove
@@ -29,6 +33,9 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   non-window input sources still require validation. Cancellation releases the
   backward action before the original message proceeds, without reasserting it.
 - Character/object changes stop the action. No player target selection occurs.
+- Python supplies the arc geometry and successive headings. The DLL limits
+  turning speed but does not generate a navigation path. Crossing the segment's
+  end plane outside the arrival radius stops as passed_waypoint, not arrived.
 
 ## Loot parameters and status
 

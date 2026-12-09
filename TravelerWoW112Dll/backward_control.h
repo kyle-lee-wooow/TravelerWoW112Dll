@@ -1,4 +1,5 @@
 #pragma once
+#include "turning_math.h"
 
 // Included after the main-thread memory/Lua helpers in dllmain.cpp.
 namespace BackwardControl {
@@ -10,6 +11,8 @@ uint64_t owner = 0;
 uintptr_t ownerObject = 0;
 Vector3 destination{};
 float heading = 0;
+ULONGLONG lastTurn = 0;
+Vector3 segmentStart{};
 std::string status = "idle";
 HHOOK inputHook = nullptr;
 
@@ -103,10 +106,11 @@ std::string start(const std::string& inputText) {
     const float dx = x - current.x, dy = y - current.y;
     const float distance = std::hypot(dx, dy);
     if (!std::isfinite(distance)) return "error: invalid destination";
-    // Fixed orientation permits a backwards ray, not an arbitrary path or a sideways goal.
+    // Explicit headings permit short arc segments. Omitted heading remains a straight ray.
     const float lateral = std::fabs(dx * std::sin(requestedHeading) - dy * std::cos(requestedHeading));
     const float behind = -(dx * std::cos(requestedHeading) + dy * std::sin(requestedHeading));
-    if (distance > 0.5f && (behind <= 0 || lateral > 0.5f)) return "error: destination is not on the backward ray";
+    if (distance > 0.5f && (behind <= 0 || (!supplied && lateral > 0.5f)))
+        return "error: destination must be behind the requested facing";
     const Vector3 goal{x, y, current.z};
     if (distance > 0.5f) {
         const int clear = EstimateHealingLos(current, goal);
@@ -116,13 +120,19 @@ std::string start(const std::string& inputText) {
     if (g_playing.load() || g_fishing.load()) return "error: stop route playback and fishing first";
     if (!inputHook) inputHook = SetWindowsHookExW(WH_GETMESSAGE, input, nullptr, GetCurrentThreadId());
     if (!inputHook) return "error: manual-input hook unavailable";
-    stop("replaced", true);
-    if (!ExecuteClickToMoveOnMainThread(ClickToMoveType::Stop, current) || !setFacing(requestedHeading))
-        return "error: movement or facing unavailable";
+    const bool continuing = active && owner == GetPlayerGuid()
+        && ownerObject == reinterpret_cast<uintptr_t>(GetLocalPlayer());
+    if (!continuing) {
+        stop("replaced", true);
+        if (!ExecuteClickToMoveOnMainThread(ClickToMoveType::Stop, current) || !setFacing(currentHeading))
+            return "error: movement or facing unavailable";
+        lastTurn = GetTickCount64();
+    }
+    segmentStart = current;
     destination = {x, y, current.z}; heading = requestedHeading; explicitHeading = supplied;
     owner = GetPlayerGuid(); ownerObject = reinterpret_cast<uintptr_t>(GetLocalPlayer()); haveTarget = true;
-    if (distance <= 0.5f) { status = "arrived"; return "ok"; }
-    if (!ExecuteLuaOnMainThread("MoveBackwardStart()")) { haveTarget = false; return "error: backward movement failed"; }
+    if (distance <= 0.5f) { stop("arrived"); return "ok"; }
+    if (!continuing && !ExecuteLuaOnMainThread("MoveBackwardStart()")) { haveTarget = false; return "error: backward movement failed"; }
     active = true; status = "moving";
     return "ok";
 }
@@ -133,9 +143,16 @@ void tick() {
     if (GetPlayerGuid() != owner || reinterpret_cast<uintptr_t>(GetLocalPlayer()) != ownerObject
         || !ReadHealingPosition(GetLocalPlayer(), current)) { stop("player_changed", true); return; }
     const float dx = destination.x - current.x, dy = destination.y - current.y;
-    const float remaining = -(dx * std::cos(heading) + dy * std::sin(heading));
-    if (std::hypot(dx, dy) <= 0.5f || remaining <= 0) { stop("arrived"); return; }
-    if (std::fabs(dx * std::sin(heading) - dy * std::cos(heading)) > 1.0f) { stop("off_path"); return; }
-    if (!setFacing(heading)) stop("facing_failed");
+    if (std::hypot(dx, dy) <= 0.5f) { stop("arrived"); return; }
+    const float segmentX = destination.x - segmentStart.x;
+    const float segmentY = destination.y - segmentStart.y;
+    if (dx * segmentX + dy * segmentY <= 0) { stop("passed_waypoint"); return; }
+    float actual = 0;
+    if (!facing(actual)) { stop("facing_unavailable"); return; }
+    const ULONGLONG now = GetTickCount64();
+    const float seconds = static_cast<float>(now - lastTurn) / 1000.0f;
+    lastTurn = now;
+    const float next = TurningMath::advance(actual, heading, seconds);
+    if (!setFacing(next)) stop("facing_failed");
 }
 }
