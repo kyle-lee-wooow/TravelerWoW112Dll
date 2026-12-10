@@ -1021,7 +1021,7 @@ std::string HealingNamesJson(const std::vector<std::string>& names) {
 
 // Read one global using Lua 5.0 pushstring/rawget, restoring the original stack.
 // This is not a DoString return value and runs exclusively on the game main thread.
-bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t capacity, uintptr_t* userPointer = nullptr) {
+bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t capacity) {
     void* state = nullptr;
     int oldTop = 0;
     __try {
@@ -1040,11 +1040,6 @@ bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t c
             reinterpret_cast<RawGet>(0x6F3B00)(state, -10001);
             const uintptr_t value = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(state) + 8) - 16;
             const int type = *reinterpret_cast<int*>(value);
-            if (userPointer && (type == 2 || type == 7)) {
-                const uintptr_t payload = *reinterpret_cast<uintptr_t*>(value + 8);
-                *userPointer = type == 2 ? payload : *reinterpret_cast<uintptr_t*>(payload + 16);
-                valid = *userPointer != 0;
-            }
             if (number && type == 3) {
                 *number = *reinterpret_cast<double*>(value + 8);
                 valid = std::isfinite(*number);

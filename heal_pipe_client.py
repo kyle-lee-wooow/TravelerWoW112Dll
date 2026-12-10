@@ -47,6 +47,10 @@ def highlight_clear(pid: int) -> str:
     return command(pid, "highlight clear")
 
 
+def highlight_status(pid: int) -> dict:
+    return json.loads(command(pid, "highlight status"))
+
+
 def enemies(pid: int, sample_seq: int = 0, offset: int = 0) -> dict:
     """Read one page; continue with its sample_seq and next_offset, or restart on expiry."""
     if type(sample_seq) is not int or type(offset) is not int or sample_seq < 0 or offset < 0:

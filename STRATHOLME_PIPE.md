@@ -123,15 +123,36 @@ removes all registered icons and hides their textures. Supported icons are
 skull/star/circle/diamond/moon/triangle. Repeating a GUID updates its icon, with
 a maximum of 64 registrations. Returns ok or error.
 
-The DLL uses the real GUID stored by the native nameplate frame, including when
-several creatures share a name. It checks the local client's nameplate-class
-signature and vtable before reading this GUID. A Lua texture anchored to that
-frame follows its motion; scanning every 100ms handles recycled nameplates.
-Dead/unresolved creatures, character changes and map changes clear registrations.
-The command requests local enemy nameplates via ShowNameplates when available.
-Icons appear when a supported default nameplate is shown in the client view and
-within its normal nameplate distance. Custom addons that replace these native
-plates may need adaptation. It does not send raid-marker commands.
+The renderer resolves each registered GUID to its current world position and
+projects it using the active camera position, rotation basis, aspect ratio and
+dynamic FOV. UI frames position the raid-icon textures relative to WorldFrame.
+Updates run at the existing 20ms maintenance cadence. There is no nameplate
+dependency or renderer distance cap; 44/113/129-yard targets use the same path.
+Their objects must still be loaded by the client. Behind-camera and off-screen
+positions are hidden. Dead/unresolved creatures, character changes and map
+changes clear registrations. Nameplate settings are no longer changed.
 
-Native identity reads and local texture behavior need in-game verification.
-Lua tests cover texture reuse, atlas coordinates, recycled/hidden plates and clear.
+The active camera getter (0x4818F0), perspective builder (0x5C3CC0), and camera
+FOV getter have local-client signature guards. Projection matches the client's
+perspective convention: vertical half-angle=fov/(2*sqrt(1+aspect^2)). Camera
+basis vectors are checked for finite values, unit length and orthogonality.
+
+`highlight status` returns a diagnostic JSON snapshot with renderer,
+registered, projected, displayed, camera_ready, head_offset, reason and entries.
+Each entry contains its GUID, reason and normalized screen_x/screen_y (origin at
+bottom-left). Reasons include projected, behind_camera, off_screen,
+invalid_projection, position_unavailable, health_unavailable, dead, guid_missing,
+camera_unavailable and world_changed. UI update/read/visibility failures are
+reported by the top-level reason. ok from registration means its initial
+renderer update completed; check displayed and entries for on-screen results.
+
+Current vertical anchor is a fixed 3-world-unit lift above the creature origin.
+Very large/small models may need height calibration. No terrain occlusion test
+is performed, so a projected marker may also appear over an occluded creature.
+These are screen overlays, not server raid markers. They are local to this client.
+
+Projection tests cover 44/113/129/250 units, rotated/pitched cameras, invalid
+bases and off-screen/behind-camera rejection. Lua tests cover positioning,
+atlas selection, texture reuse, visibility clearing and invalid coordinates.
+Actual 44/113/129-yard in-game alignment, camera FOV and height remain to be
+verified; there was no running WoW process during implementation.

@@ -1,49 +1,43 @@
 #pragma once
 
 static const char* kHighlightLua = R"lua(
-if not Traveler112HighlightReady then
- local plates={} local icons={}
+if Traveler112HighlightReady~=2 then
+ if Traveler112HighlightHide then Traveler112HighlightHide() end
+ local icons={}
  function Traveler112HighlightHide()
-  for _,icon in pairs(icons) do icon:Hide() end
+  for _,frame in pairs(icons) do frame:Hide() end
+  Traveler112HighlightVisible=0
  end
- function Traveler112HighlightScan()
+ function Traveler112HighlightBegin()
   Traveler112HighlightHide()
-  for i=1,table.getn(plates) do setglobal('Traveler112HighlightPtr'..i,nil) end
-  plates={}
-  local children={WorldFrame:GetChildren()}
-  for _,frame in ipairs(children) do
-   if frame:IsShown() then
-    local regions={frame:GetRegions()}
-    local plate=false
-    for _,region in ipairs(regions) do
-     if region:GetObjectType()=='Texture' and region:GetTexture()=='Interface\\Tooltips\\Nameplate-Border' then
-      plate=true break
-     end
-    end
-    if plate and table.getn(plates)<128 then
-     table.insert(plates,frame)
-     setglobal('Traveler112HighlightPtr'..table.getn(plates),rawget(frame,0))
-    end
+ end
+ function Traveler112HighlightProject(guid,index,u,v)
+  if type(u)~='number' or type(v)~='number' or u~=u or v~=v or u<0 or u>1 or v<0 or v>1 then return end
+  local frame=icons[guid]
+  if not frame then
+   for old,candidate in pairs(icons) do
+    if not candidate:IsShown() then icons[old]=nil; frame=candidate; break end
    end
+   if not frame then
+    frame=CreateFrame('Frame',nil,WorldFrame)
+    frame:SetFrameStrata('HIGH')
+    frame:SetWidth(28) frame:SetHeight(28)
+    frame:EnableMouse(false)
+    frame.texture=frame:CreateTexture(nil,'OVERLAY')
+    frame.texture:SetAllPoints(frame)
+    frame.texture:SetTexture('Interface\\TargetingFrame\\UI-RaidTargetingIcons')
+   end
+   icons[guid]=frame
   end
-  Traveler112HighlightCount=table.getn(plates)
+  local column=math.mod(index-1,4)
+  local row=math.floor((index-1)/4)
+  frame.texture:SetTexCoord(column/4,(column+1)/4,row/4,(row+1)/4)
+  frame:ClearAllPoints()
+  frame:SetPoint('CENTER',WorldFrame,'BOTTOMLEFT',u*WorldFrame:GetWidth(),v*WorldFrame:GetHeight())
+  frame:Show()
+  if frame:IsVisible() then Traveler112HighlightVisible=Traveler112HighlightVisible+1 end
  end
- function Traveler112HighlightAttach(index,iconIndex)
-  local frame=plates[index]
-  if not frame then return end
-  local texture=icons[frame]
-  if not texture then
-   texture=frame:CreateTexture(nil,'OVERLAY')
-   texture:SetWidth(28) texture:SetHeight(28)
-   texture:SetPoint('BOTTOM',frame,'TOP',0,6)
-   texture:SetTexture('Interface\\TargetingFrame\\UI-RaidTargetingIcons')
-   icons[frame]=texture
-  end
-  local column=math.mod(iconIndex-1,4)
-  local row=math.floor((iconIndex-1)/4)
-  texture:SetTexCoord(column/4,(column+1)/4,row/4,(row+1)/4)
-  texture:Show()
- end
- Traveler112HighlightReady=1
+ Traveler112HighlightVisible=0
+ Traveler112HighlightReady=2
 end
 )lua";
