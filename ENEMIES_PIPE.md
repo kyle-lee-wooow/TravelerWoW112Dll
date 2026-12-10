@@ -16,6 +16,13 @@ same creature-name pointer chain as the existing boss scanner; unknown is null.
 Health and target GUID use the established +0x110 attribute table. Distances
 include both raw center separation and the current fitted distance.
 
+Each row now also includes dead and lootable. dead reads attributes+0x40 health
+and is true at zero. lootable reads UNIT_DYNAMIC_FLAGS at attributes+0x224
+(equivalent to the corpse scanner's descriptor+0x23C) and tests bit 0x1. Each
+field independently returns null if its read fails. A successful read with no
+loot flag returns false. No server ownership or interaction-range guarantee is
+implied by lootable=true.
+
 The local executable establishes enumeration as fastcall (ECX callback, EDX
 filter); its callback receives ECX=filter and a stack GUID (fastcall adapter with
 unused EDX), guarded by an instruction signature and SEH. An unavailable player,

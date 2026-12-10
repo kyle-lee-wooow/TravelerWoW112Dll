@@ -34,6 +34,19 @@ def healstate(pid: int) -> dict:
     return json.loads(command(pid, "healstate"))
 
 
+def highlight(pid: int, guid: int, icon: str) -> str:
+    """Register a local GUID-bound nameplate icon."""
+    if type(guid) is not int or not 0 < guid < 2**64:
+        raise ValueError("guid must be a positive uint64")
+    if icon not in ("skull", "star", "circle", "diamond", "moon", "triangle"):
+        raise ValueError("Unsupported highlight icon")
+    return command(pid, f"highlight {guid} {icon}")
+
+
+def highlight_clear(pid: int) -> str:
+    return command(pid, "highlight clear")
+
+
 def enemies(pid: int, sample_seq: int = 0, offset: int = 0) -> dict:
     """Read one page; continue with its sample_seq and next_offset, or restart on expiry."""
     if type(sample_seq) is not int or type(offset) is not int or sample_seq < 0 or offset < 0:

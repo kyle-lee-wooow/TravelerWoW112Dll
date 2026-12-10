@@ -112,5 +112,26 @@ setter signatures were checked against the local client executable. Runtime
 movement, high-speed arrival, input handling and server loot responses remain
 unverified in game. No running WoW process was available during implementation.
 The requested full-run enemies stability check also remains outstanding.
-Existing enemies hostile/tapped remain null; no dead/lootable protocol fields
-were added. This delivery does not establish enemies polling as crash-free.
+Existing enemies hostile/tapped remain null. enemies now includes dead and
+lootable; see ENEMIES_PIPE.md for their exact read and null semantics. Full-run
+enemies polling stability still requires game validation.
+
+## Local special-creature icons
+
+`highlight <decimal guid> <icon>` registers a local icon; `highlight clear`
+removes all registered icons and hides their textures. Supported icons are
+skull/star/circle/diamond/moon/triangle. Repeating a GUID updates its icon, with
+a maximum of 64 registrations. Returns ok or error.
+
+The DLL uses the real GUID stored by the native nameplate frame, including when
+several creatures share a name. It checks the local client's nameplate-class
+signature and vtable before reading this GUID. A Lua texture anchored to that
+frame follows its motion; scanning every 100ms handles recycled nameplates.
+Dead/unresolved creatures, character changes and map changes clear registrations.
+The command requests local enemy nameplates via ShowNameplates when available.
+Icons appear when a supported default nameplate is shown in the client view and
+within its normal nameplate distance. Custom addons that replace these native
+plates may need adaptation. It does not send raid-marker commands.
+
+Native identity reads and local texture behavior need in-game verification.
+Lua tests cover texture reuse, atlas coordinates, recycled/hidden plates and clear.

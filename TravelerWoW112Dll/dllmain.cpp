@@ -1021,7 +1021,7 @@ std::string HealingNamesJson(const std::vector<std::string>& names) {
 
 // Read one global using Lua 5.0 pushstring/rawget, restoring the original stack.
 // This is not a DoString return value and runs exclusively on the game main thread.
-bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t capacity) {
+bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t capacity, uintptr_t* userPointer = nullptr) {
     void* state = nullptr;
     int oldTop = 0;
     __try {
@@ -1040,6 +1040,11 @@ bool ReadHealingLuaGlobal(const char* name, double* number, char* text, size_t c
             reinterpret_cast<RawGet>(0x6F3B00)(state, -10001);
             const uintptr_t value = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(state) + 8) - 16;
             const int type = *reinterpret_cast<int*>(value);
+            if (userPointer && (type == 2 || type == 7)) {
+                const uintptr_t payload = *reinterpret_cast<uintptr_t*>(value + 8);
+                *userPointer = type == 2 ? payload : *reinterpret_cast<uintptr_t*>(payload + 16);
+                valid = *userPointer != 0;
+            }
             if (number && type == 3) {
                 *number = *reinterpret_cast<double*>(value + 8);
                 valid = std::isfinite(*number);
@@ -1505,6 +1510,24 @@ void AppendHealingTarget(std::ostringstream& json) {
         << ",\"cast_spell_id\":" << (target.castValid ? std::to_string(target.cast) : "null") << '}';
 }
 
+struct CreatureLootState {
+    bool deadValid = false, dead = false, lootableValid = false, lootable = false;
+};
+
+CreatureLootState ReadCreatureLootState(void* object) {
+    CreatureLootState state;
+    uintptr_t fields = 0;
+    uint32_t hp = 0, flags = 0;
+    if (!object || !ReadHealingMemory(reinterpret_cast<uintptr_t>(object) + 0x110, &fields, 4) || !fields) return state;
+    state.deadValid = ReadHealingMemory(fields + 0x40, &hp, 4);
+    state.dead = hp == 0;
+    // UNIT_DYNAMIC_FLAGS: descriptor+0x23C == attributes+0x224 in this client.
+    state.lootableValid = ReadHealingMemory(fields + 0x224, &flags, 4);
+    state.lootable = (flags & 1) != 0;
+    return state;
+}
+#include "highlight_control.h"
+
 std::vector<std::string> g_enemyRows;
 bool g_enemyTruncated = false;
 Vector3 g_enemyOrigin{};
@@ -1524,6 +1547,7 @@ int __fastcall CollectHealingEnemy(int filter, int unused, uint64_t guid) {
     const bool healthValid = fieldsValid && ReadHealingMemory(fields + 0x40, &hp, 4)
         && ReadHealingMemory(fields + 0x58, &maxhp, 4) && maxhp && hp <= maxhp;
     const bool targetValid = fieldsValid && ReadHealingMemory(fields + 0x28, &target, 8);
+    const auto loot = ReadCreatureLootState(object);
     std::string name;
     if (ReadHealingMemory(base + 0xB30, &creature, 4) && creature
         && ReadHealingMemory(creature, &namePtr, 4) && namePtr) {
@@ -1542,6 +1566,8 @@ int __fastcall CollectHealingEnemy(int filter, int unused, uint64_t guid) {
     row << "{\"guid\":\"" << guid << "\",\"name\":" << (name.empty() ? "null" : HealingJsonString(name))
         << ",\"hp\":" << (healthValid ? std::to_string(hp) : "null")
         << ",\"max_hp\":" << (healthValid ? std::to_string(maxhp) : "null")
+        << ",\"dead\":" << (loot.deadValid ? (loot.dead ? "true" : "false") : "null")
+        << ",\"lootable\":" << (loot.lootableValid ? (loot.lootable ? "true" : "false") : "null")
         << ",\"x\":" << (positionValid ? std::to_string(position.x) : "null")
         << ",\"y\":" << (positionValid ? std::to_string(position.y) : "null")
         << ",\"z\":" << (positionValid ? std::to_string(position.z) : "null")
@@ -2076,6 +2102,7 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 }
 
 std::string HealingMemoryCommand(const std::string& input) {
+    if (input == "highlight" || input.compare(0, 10, "highlight ") == 0) return CreatureHighlight::command(input);
     if (input == "rightclickworld" || input.compare(0, 16, "rightclickworld ") == 0)
         return GroundTarget::command(input);
     if (input == "backto" || input.compare(0, 7, "backto ") == 0) return BackwardControl::start(input);
@@ -2433,6 +2460,7 @@ LRESULT CALLBACK ClickToMoveMainThreadHook(int code, WPARAM wParam, LPARAM lPara
     if (code >= 0) {
         const CWPSTRUCT* message = reinterpret_cast<const CWPSTRUCT*>(lParam);
         if (message && message->message == kLootTickMessage) {
+            CreatureHighlight::tick();
             BackwardControl::tick();
             TickGroundSpeed();
             TickNearbyLoot();
@@ -2751,6 +2779,7 @@ std::string HandleRouteCommand(const std::string& input) {
     parser >> command >> routeName;
     if (command == "testpos") return DispatchHealingMemory(input);
     if (command == "backto") return DispatchHealingMemory(input);
+    if (command == "highlight") return DispatchHealingMemory(input);
     if (command == "rightclickworld") return DispatchHealingMemory(input);
     if (command == "moveto") {
         // Preserve arguments; parse and read current Z on the game main thread.
