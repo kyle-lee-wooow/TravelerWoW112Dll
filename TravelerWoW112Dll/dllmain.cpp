@@ -1455,6 +1455,7 @@ uint64_t HealingUnitGuid(const char* token) {
 
 std::string QuoteHealingLua(const std::string& value);
 #include "backward_control.h"
+#include "ground_target.h"
 
 struct HealingTargetSnapshot {
     uint64_t guid{};
@@ -2075,6 +2076,8 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 }
 
 std::string HealingMemoryCommand(const std::string& input) {
+    if (input == "rightclickworld" || input.compare(0, 16, "rightclickworld ") == 0)
+        return GroundTarget::command(input);
     if (input == "backto" || input.compare(0, 7, "backto ") == 0) return BackwardControl::start(input);
     if (input == "guild_refresh" || input == "guild_roster") {
         if (!HealingRuntimeMatches() || !GetLocalPlayer())
@@ -2748,6 +2751,7 @@ std::string HandleRouteCommand(const std::string& input) {
     parser >> command >> routeName;
     if (command == "testpos") return DispatchHealingMemory(input);
     if (command == "backto") return DispatchHealingMemory(input);
+    if (command == "rightclickworld") return DispatchHealingMemory(input);
     if (command == "moveto") {
         // Preserve arguments; parse and read current Z on the game main thread.
         const size_t start = input.find_first_of(" \t");

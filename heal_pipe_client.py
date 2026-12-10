@@ -94,6 +94,16 @@ def stopmove(pid: int) -> str:
     return command(pid, "stopmove")
 
 
+def rightclickworld(pid: int, x: float, y: float, z: float | None = None) -> str:
+    """Confirm a pending ground spell at world coordinates; ok means client dispatch."""
+    if not math.isfinite(x) or not math.isfinite(y) or (z is not None and not math.isfinite(z)):
+        raise ValueError("Ground coordinates must be finite")
+    text = f"rightclickworld {x:.9g} {y:.9g}"
+    if z is not None:
+        text += f" {z:.9g}"
+    return command(pid, text)
+
+
 def backto(pid: int, x: float, y: float, facing: float | None = None) -> str:
     """Backward waypoint, facing in radians [0, 2*pi). See STRATHOLME_PIPE.md."""
     if not math.isfinite(x) or not math.isfinite(y):

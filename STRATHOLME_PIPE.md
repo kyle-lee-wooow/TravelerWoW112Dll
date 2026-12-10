@@ -37,6 +37,32 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   turning speed but does not generate a navigation path. Crossing the segment's
   end plane outside the arrival radius stops as passed_waypoint, not arrived.
 
+## Ground spell destination
+
+`rightclickworld <x> <y> [z]` confirms the current pending ground-target spell.
+The command returns `ok` / `error: ...` through the existing main-thread
+dispatcher. Invoke the spell first, then send this command once the ground
+cursor is active. Coordinates are raw world coordinates.
+
+With explicit z the exact XYZ is passed to the client terrain-target handler.
+Without z the DLL casts a vertical scene ray at X/Y from player Z+8 to Z-40,
+using the hit position. Failure returns an error requesting explicit z. For
+bridges, stacked floors, roofs or large elevation changes, callers should use
+an explicitly recorded XYZ to select the intended level.
+
+The pending target mask must include a source/destination-location flag (0x60).
+Without it the command returns an error and performs no click. Local executable
+tracing established the target-state test at 0x6E48A0, destination handler at
+0x6E60F0 (ECX=XYZ pointer, boolean AL result), and ray wrapper at 0x672170
+(fastcall, four stack arguments). All three entry points have signature guards;
+native calls have SEH fault handling. The existing selected-unit GUID is not
+written. The command has no CTM or mouse-input fallback.
+
+`ok` means the client accepted the pending destination, not server cast success.
+Use the existing cast observer for range/line-of-sight/server rejection. After a
+timeout or an outcome-unknown fault, inspect state instead of blindly repeating
+a potentially consumed cast. Runtime validation of ground spells is outstanding.
+
 ## Loot parameters and status
 
 Legacy `TravelerLoot("all")`, `TravelerLoot("one")`, `TravelerLoot("stop")`
