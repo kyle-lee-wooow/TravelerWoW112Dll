@@ -21,6 +21,10 @@ uint32_t flagsBefore = 0, flagsAfter = 0, actionTimestamp = 0;
 bool beforeValid = false, afterValid = false, controllerValid = false;
 uint32_t controllerFlags = 0;
 bool controllerFlagsValid = false;
+bool pressPending = false;
+ULONGLONG pressedAt = 0;
+uint32_t controllerFlagsBefore = 0;
+bool controllerBeforeValid = false;
 
 bool facing(float& value) {
     const unsigned char expected[] = {0xD9,0x86,0xC4,0x09,0,0};
@@ -48,10 +52,14 @@ bool setFacing(float value) {
 }
 
 bool backwardFlags(uint32_t& flags) {
-    return GetLocalPlayer() && ReadHealingMemory(reinterpret_cast<uintptr_t>(GetLocalPlayer()) + 0x9E8, &flags, 4);
+    // Same authoritative CMovement pointer used by the client's 0x514DA0.
+    uintptr_t movement = 0;
+    return GetLocalPlayer()
+        && ReadHealingMemory(reinterpret_cast<uintptr_t>(GetLocalPlayer()) + 0x118, &movement, sizeof(movement))
+        && movement && ReadHealingMemory(movement + 0x40, &flags, 4);
 }
 
-bool nativeBackward(bool pressed) {
+bool nativeAction(uint32_t mask, bool pressed) {
     const unsigned char expected[] = {0x55,0x8B,0xEC,0x53,0x8B,0x5D,0x08,0x56};
     unsigned char actual[sizeof(expected)]{};
     if (!ReadHealingMemory(0x515090, actual, sizeof(actual)) || memcmp(expected, actual, sizeof(expected))) return false;
@@ -63,16 +71,19 @@ bool nativeBackward(bool pressed) {
         if (pressed) actionTimestamp = timestamp;
         // MoveBackwardStart/Stop at 0x513E80/0x513EB0 use action mask 0x20.
         typedef void(__thiscall* Action)(void*, uint32_t, int, uint32_t, int);
-        reinterpret_cast<Action>(0x515090)(controller, 0x20, pressed ? 1 : 0, timestamp, 0);
+        reinterpret_cast<Action>(0x515090)(controller, mask, pressed ? 1 : 0, timestamp, 0);
         if (pressed) controllerFlagsValid = ReadHealingMemory(reinterpret_cast<uintptr_t>(controller) + 4, &controllerFlags, 4);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+bool nativeBackward(bool pressed) { return nativeAction(0x20, pressed); }
+
 void stop(const char* reason, bool forget = false) {
     const bool released = !active || nativeBackward(false);
     active = false;
     starting = false;
+    pressPending = false;
     if (forget) haveTarget = false;
     status = reason;
     if (!released) status += ":native_stop_failed";
@@ -163,6 +174,12 @@ std::string start(const std::string& inputText) {
         && ownerObject == reinterpret_cast<uintptr_t>(GetLocalPlayer());
     if (!continuing) {
         stop("replaced", true);
+        uintptr_t controller = 0;
+        controllerBeforeValid = ReadHealingMemory(0xBE1148, &controller, sizeof(controller)) && controller
+            && ReadHealingMemory(controller + 4, &controllerFlagsBefore, 4);
+        // A stale held bit makes 0x514840 ignore the next press entirely.
+        // Release only our backward input; do not clear unrelated physical keys.
+        if (!nativeBackward(false)) return "error: native backward reset failed";
         if (!ExecuteClickToMoveOnMainThread(ClickToMoveType::Stop, current) || !setFacing(currentHeading))
             return "error: movement or facing unavailable";
         lastTurn = GetTickCount64();
@@ -178,12 +195,10 @@ std::string start(const std::string& inputText) {
         afterValid = false;
         controllerValid = controllerFlagsValid = false;
     }
-    if (!continuing && !nativeBackward(true)) {
-        nativeBackward(false); status = "native_start_failed";
-        return "error: native backward movement failed";
-    }
     if (!continuing) {
-        afterValid = backwardFlags(flagsAfter);
+        // Let CTM stop drain before enqueueing backward, on a later game tick.
+        pressPending = true;
+        pressedAt = 0;
         starting = true;
     }
     active = true; status = starting ? "starting" : "moving";
@@ -195,11 +210,19 @@ void tick() {
     Vector3 current{};
     if (GetPlayerGuid() != owner || reinterpret_cast<uintptr_t>(GetLocalPlayer()) != ownerObject
         || !ReadHealingPosition(GetLocalPlayer(), current)) { stop("player_changed", true); return; }
+    if (pressPending) {
+        if (GetTickCount64() - startupAt < 40) return;
+        if (!nativeBackward(true)) { stop("native_start_failed"); return; }
+        pressPending = false;
+        pressedAt = GetTickCount64();
+        afterValid = backwardFlags(flagsAfter);
+        return;
+    }
     uint32_t flags = 0;
     const bool valid = backwardFlags(flags);
     if (starting) {
         const ULONGLONG elapsed = GetTickCount64() - startupAt;
-        if (elapsed >= 20 && valid && (flags & 2)) {
+        if (GetTickCount64() - pressedAt >= 20 && valid && (flags & 2)) {
             starting = false; startupVerified = true; status = "moving";
         } else if (elapsed >= 750) { stop("backward_state_not_set"); return; }
     } else if (!valid || !(flags & 2)) { stop("backward_state_lost"); return; }
@@ -240,6 +263,9 @@ std::string snapshot() {
         + ",\"startup_verified\":" + (startupVerified ? "true" : "false")
         + ",\"startup_started_ms\":" + std::to_string(startupAt)
         + ",\"startup_timeout_ms\":750"
+        + ",\"press_pending\":" + (pressPending ? "true" : "false")
+        + ",\"pressed_at_ms\":" + std::to_string(pressedAt)
+        + ",\"controller_flags_before\":" + (controllerBeforeValid ? std::to_string(controllerFlagsBefore) : "null")
         + ",\"flags_before\":" + (beforeValid ? std::to_string(flagsBefore) : "null")
         + ",\"flags_after_call\":" + (afterValid ? std::to_string(flagsAfter) : "null")
         + ",\"controller_valid\":" + (controllerValid ? "true" : "false")

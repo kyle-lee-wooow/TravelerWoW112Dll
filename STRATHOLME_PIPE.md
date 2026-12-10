@@ -37,6 +37,9 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
 - Backward start/stop use the verified native movement controller action 0x20,
   bypassing the Lua movement wrappers. Startup must read movement bit 0x2 at
   player+0x9E8 before reporting ok (an already-arrived waypoint needs no movement).
+  Startup first releases stale backward input, stops CTM, waits at least 40ms
+  on later main-thread ticks, then presses backward. This avoids enqueueing stop
+  and start together and ensures the controller sees a new press edge.
   Startup holds the action in `starting` for up to 750ms and verifies on later
   main-thread ticks (at least 20ms after press). The pipe worker waits for this
   result without blocking the game thread. Duplicate/updated segments do not
@@ -44,13 +47,18 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   Loss of this bit stops the action with backward_state_lost rather than retrying.
 - `backto status` returns JSON active, destination, heading, actual_facing,
   movement_flags, backward and status. Unavailable reads are null. The raw
-  movement_flags here come from the live CMovement flag word at +0x9E8. This
+  movement_flags here come from the authoritative CMovement pointer at
+  player+0x118, flags at movement+0x40 (the client's own read path). This
   status is retained after arrived/passed_waypoint/manual_input/facing_failed,
   and includes native-start/stop or movement-state failures.
   Startup diagnostics include starting, startup_verified, startup_started_ms,
   startup_timeout_ms, flags_before, flags_after_call, controller_valid,
   controller_flags_after_call, action_mask and action_timestamp. Controller
   diagnostics describe the last press; movement_flags is the current live read.
+  press_pending, pressed_at_ms and controller_flags_before distinguish CTM
+  settling from native press/verification. Other physical movement inputs are
+  not forcibly cleared. STRAFE_DLL_REQUEST remains deferred until backward
+  movement is verified in game; no sideways fallback masks startup failure.
 - Python supplies the arc geometry and successive headings. The DLL limits
   turning speed but does not generate a navigation path. Crossing the segment's
   end plane outside the arrival radius stops as passed_waypoint, not arrived.
