@@ -96,6 +96,20 @@ def cast(pid: int, spell: str, target_name: str) -> str:
     return command(pid, f"cast {spell} {target_name}")
 
 
+def castguid(pid: int, spell: str, guid: int | str) -> str:
+    """Dispatch against an exact living attackable GUID; observe cast outcome separately."""
+    text = str(guid)
+    if not text.isascii() or not text.isdigit() or not 0 < int(text) < 2**64:
+        raise ValueError("GUID must be a positive decimal uint64")
+    if not spell.strip() or len(spell.encode('utf-8')) > 256 or any(c in spell for c in '\r\n\0'):
+        raise ValueError("Invalid spell name")
+    return command(pid, f"castguid {spell} {text}")
+
+
+def backto_status(pid: int) -> dict:
+    return json.loads(command(pid, "backto status"))
+
+
 def stopcast(pid: int) -> str:
     return command(pid, "stopcast")
 

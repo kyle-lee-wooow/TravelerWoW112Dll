@@ -22,7 +22,8 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   facing. Arrival threshold is 0.5 world units. Actual scheduling
   and high-speed stopping accuracy require game testing.
 - Repeating the same target and heading continues the current action. After
-  arrival or manual cancellation the same command stays stopped. Send stopmove
+  arrival or manual cancellation the same command returns an error with its
+  retained stop reason. Send stopmove
   to clear the remembered target before deliberately restarting it.
 - A valid new backto replaces the old target. moveto and stopmove cancel it.
   Invalid commands preserve the current operation. Route playback/fishing must
@@ -33,9 +34,35 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
   non-window input sources still require validation. Cancellation releases the
   backward action before the original message proceeds, without reasserting it.
 - Character/object changes stop the action. No player target selection occurs.
+- Backward start/stop use the verified native movement controller action 0x20,
+  bypassing the Lua movement wrappers. Startup must read movement bit 0x2 at
+  player+0x9E8 before reporting ok (an already-arrived waypoint needs no movement).
+  Loss of this bit stops the action with backward_state_lost rather than retrying.
+- `backto status` returns JSON active, destination, heading, actual_facing,
+  movement_flags, backward and status. Unavailable reads are null. The raw
+  movement_flags here come from the live CMovement flag word at +0x9E8. This
+  status is retained after arrived/passed_waypoint/manual_input/facing_failed,
+  and includes native-start/stop or movement-state failures.
 - Python supplies the arc geometry and successive headings. The DLL limits
   turning speed but does not generate a navigation path. Crossing the segment's
   end plane outside the arrival radius stops as passed_waypoint, not arrived.
+
+## Exact hostile GUID casts
+
+`castguid <spell name> <decimal uint64 guid>` runs on the game main thread.
+Spell names may contain spaces/rank suffixes, with the final token interpreted
+as the GUID. Before selecting anything it resolves the exact object, validates
+unit type and nonzero health, then uses the same native attackability method
+called by UnitCanAttack. Missing/dead/unattackable units return error.
+
+The native GUID selection function is signature-checked, and the actual selected
+GUID is verified before dispatch. Life and attackability are checked again after
+selection because addon events can run. No name lookup or fallback is used.
+The selected enemy remains selected. Existing cast retains its prior friendly
+target behavior. Errors in Lua dispatch or client target rejection return error.
+ok means successful dispatch, not confirmed damage/cast completion; use the
+existing cast observer for cooldown/range/LoS/server outcomes. Runtime live/dead
+same-name target and backward movement validation remain required in game.
 
 ## Ground spell destination
 

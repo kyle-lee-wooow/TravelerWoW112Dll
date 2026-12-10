@@ -1522,6 +1522,7 @@ CreatureLootState ReadCreatureLootState(void* object) {
     return state;
 }
 #include "highlight_control.h"
+#include "cast_guid.h"
 
 std::vector<std::string> g_enemyRows;
 bool g_enemyTruncated = false;
@@ -2097,6 +2098,8 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 }
 
 std::string HealingMemoryCommand(const std::string& input) {
+    if (input == "castguid" || input.compare(0, 9, "castguid ") == 0) return GuidCasting::command(input);
+    if (input == "backto status") return BackwardControl::snapshot();
     if (input == "highlight" || input.compare(0, 10, "highlight ") == 0) return CreatureHighlight::command(input);
     if (input == "rightclickworld" || input.compare(0, 16, "rightclickworld ") == 0)
         return GroundTarget::command(input);
@@ -2774,6 +2777,7 @@ std::string HandleRouteCommand(const std::string& input) {
     parser >> command >> routeName;
     if (command == "testpos") return DispatchHealingMemory(input);
     if (command == "backto") return DispatchHealingMemory(input);
+    if (command == "castguid") return DispatchHealingMemory(input);
     if (command == "highlight") return DispatchHealingMemory(input);
     if (command == "rightclickworld") return DispatchHealingMemory(input);
     if (command == "moveto") {

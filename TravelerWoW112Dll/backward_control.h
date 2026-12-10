@@ -41,11 +41,31 @@ bool setFacing(float value) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+bool backwardFlags(uint32_t& flags) {
+    return GetLocalPlayer() && ReadHealingMemory(reinterpret_cast<uintptr_t>(GetLocalPlayer()) + 0x9E8, &flags, 4);
+}
+
+bool nativeBackward(bool pressed) {
+    const unsigned char expected[] = {0x55,0x8B,0xEC,0x53,0x8B,0x5D,0x08,0x56};
+    unsigned char actual[sizeof(expected)]{};
+    if (!ReadHealingMemory(0x515090, actual, sizeof(actual)) || memcmp(expected, actual, sizeof(expected))) return false;
+    __try {
+        void* controller = *reinterpret_cast<void**>(0xBE1148);
+        if (!controller || !GetLocalPlayer()) return false;
+        const uint32_t timestamp = *reinterpret_cast<uint32_t*>(0xCF0BC8);
+        // MoveBackwardStart/Stop at 0x513E80/0x513EB0 use action mask 0x20.
+        typedef void(__thiscall* Action)(void*, uint32_t, int, uint32_t, int);
+        reinterpret_cast<Action>(0x515090)(controller, 0x20, pressed ? 1 : 0, timestamp, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 void stop(const char* reason, bool forget = false) {
-    if (active) ExecuteLuaOnMainThread("MoveBackwardStop()");
+    const bool released = !active || nativeBackward(false);
     active = false;
     if (forget) haveTarget = false;
     status = reason;
+    if (!released) status += ":native_stop_failed";
 }
 
 LRESULT CALLBACK input(int code, WPARAM wParam, LPARAM lParam) {
@@ -98,7 +118,15 @@ std::string start(const std::string& inputText) {
     if (haveTarget && owner == GetPlayerGuid() && ownerObject == reinterpret_cast<uintptr_t>(GetLocalPlayer())
         && destination.x == x && destination.y == y
         && explicitHeading == supplied && (!supplied || std::fabs(requestedHeading - heading) < 0.00001f))
-        return "ok"; // Completed/cancelled duplicates also stay stopped.
+    {
+        if (!active) return "error: backto stopped: " + status + "; use backto status";
+        uint32_t flags = 0;
+        if (!backwardFlags(flags) || !(flags & 2)) {
+            stop("backward_state_lost");
+            return "error: backward state lost; use backto status";
+        }
+        return "ok";
+    }
     Vector3 current{};
     float currentHeading = 0;
     if (!ReadHealingPosition(GetLocalPlayer(), current) || !facing(currentHeading)) return "error: player position or facing unavailable";
@@ -132,7 +160,15 @@ std::string start(const std::string& inputText) {
     destination = {x, y, current.z}; heading = requestedHeading; explicitHeading = supplied;
     owner = GetPlayerGuid(); ownerObject = reinterpret_cast<uintptr_t>(GetLocalPlayer()); haveTarget = true;
     if (distance <= 0.5f) { stop("arrived"); return "ok"; }
-    if (!continuing && !ExecuteLuaOnMainThread("MoveBackwardStart()")) { haveTarget = false; return "error: backward movement failed"; }
+    if (!continuing && !nativeBackward(true)) {
+        nativeBackward(false); status = "native_start_failed";
+        return "error: native backward movement failed";
+    }
+    uint32_t flags = 0;
+    if (!backwardFlags(flags) || !(flags & 2)) {
+        nativeBackward(false); active = false; status = "backward_state_not_set";
+        return "error: player did not enter backward movement state";
+    }
     active = true; status = "moving";
     return "ok";
 }
@@ -142,6 +178,8 @@ void tick() {
     Vector3 current{};
     if (GetPlayerGuid() != owner || reinterpret_cast<uintptr_t>(GetLocalPlayer()) != ownerObject
         || !ReadHealingPosition(GetLocalPlayer(), current)) { stop("player_changed", true); return; }
+    uint32_t flags = 0;
+    if (!backwardFlags(flags) || !(flags & 2)) { stop("backward_state_lost"); return; }
     const float dx = destination.x - current.x, dy = destination.y - current.y;
     if (std::hypot(dx, dy) <= 0.5f) { stop("arrived"); return; }
     const float segmentX = destination.x - segmentStart.x;
@@ -154,5 +192,20 @@ void tick() {
     lastTurn = now;
     const float next = TurningMath::advance(actual, heading, seconds);
     if (!setFacing(next)) stop("facing_failed");
+}
+
+std::string snapshot() {
+    tick();
+    float actual = 0;
+    uint32_t flags = 0;
+    const bool valid = backwardFlags(flags);
+    return "{\"active\":" + std::string(active ? "true" : "false")
+        + ",\"destination\":" + (haveTarget ? "{\"x\":" + std::to_string(destination.x)
+            + ",\"y\":" + std::to_string(destination.y) + "}" : "null")
+        + ",\"heading\":" + (haveTarget ? std::to_string(heading) : "null")
+        + ",\"actual_facing\":" + (facing(actual) ? std::to_string(actual) : "null")
+        + ",\"movement_flags\":" + (valid ? std::to_string(flags) : "null")
+        + ",\"backward\":" + (valid ? (flags & 2 ? "true" : "false") : "null")
+        + ",\"status\":" + HealingJsonString(status) + "}";
 }
 }
