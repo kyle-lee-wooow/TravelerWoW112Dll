@@ -138,7 +138,10 @@ perspective convention: vertical half-angle=fov/(2*sqrt(1+aspect^2)). Camera
 basis vectors are checked for finite values, unit length and orthogonality.
 
 `highlight status` returns a diagnostic JSON snapshot with renderer,
-registered, projected, displayed, camera_ready, head_offset, reason and entries.
+registered, projected, displayed, camera_ready, camera_error, camera_aspect,
+camera_fov, head_offset, reason and entries. Camera aspect is read at camera+0x44;
+the engine's 0xC7B49C value is its far clip plane. The camera is sampled by status
+even when no GUID was successfully registered. Unavailable samples report null.
 Each entry contains its GUID, reason and normalized screen_x/screen_y (origin at
 bottom-left). Reasons include projected, behind_camera, off_screen,
 invalid_projection, position_unavailable, health_unavailable, dead, guid_missing,

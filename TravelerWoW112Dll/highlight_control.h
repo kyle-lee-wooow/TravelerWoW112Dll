@@ -11,6 +11,9 @@ uint32_t map = 0;
 unsigned projected = 0, displayed = 0;
 std::string failure = "idle", details = "[]";
 bool cameraReady = false;
+std::string cameraFailure = "not_sampled";
+HighlightProjection::Camera cameraSample{};
+bool cameraSampleValid = false;
 
 bool ensure() {
     double ready = 0;
@@ -32,29 +35,56 @@ bool supported() {
         && signature(0x5C3CC0, perspective, sizeof(perspective));
 }
 
+bool callFov(uintptr_t camera, uintptr_t getter, float& fov) {
+    __try {
+        fov = reinterpret_cast<float(__thiscall*)(void*)>(getter)(reinterpret_cast<void*>(camera));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 bool readFov(uintptr_t camera, float& fov) {
     uintptr_t vtable = 0, getter = 0;
-    if (!ReadHealingMemory(camera, &vtable, 4) || !vtable || !ReadHealingMemory(vtable, &getter, 4)) return false;
+    if (!ReadHealingMemory(camera, &vtable, 4) || !vtable || !ReadHealingMemory(vtable, &getter, 4)) {
+        cameraFailure = "fov_vtable_unavailable"; return false;
+    }
     const unsigned char dynamic[] = {0xF6,0x81,0x90,0,0,0,0x08};
     const unsigned char fixed[] = {0xD9,0x41,0x40,0xC3};
     if (!((getter == 0x50D6D0 && signature(getter, dynamic, sizeof(dynamic)))
-        || (getter == 0x50B220 && signature(getter, fixed, sizeof(fixed))))) return false;
-    __try {
-        fov = reinterpret_cast<float(__thiscall*)(void*)>(getter)(reinterpret_cast<void*>(camera));
-        return std::isfinite(fov);
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        || (getter == 0x50B220 && signature(getter, fixed, sizeof(fixed))))) {
+        cameraFailure = "unsupported_fov_getter_" + std::to_string(getter); return false;
+    }
+    if (!callFov(camera, getter, fov)) { cameraFailure = "fov_call_fault"; return false; }
+    if (!std::isfinite(fov)) { cameraFailure = "nonfinite_fov"; return false; }
+    return true;
 }
 
 bool readCamera(HighlightProjection::Camera& result) {
     uintptr_t world = 0, camera = 0;
-    return supported() && ReadHealingMemory(0xB4B2BC, &world, 4) && world
-        && ReadHealingMemory(world + 0x65B8, &camera, 4) && camera
-        && ReadHealingMemory(camera + 8, &result.position, sizeof(result.position))
+    result = {}; cameraSample = {}; cameraSampleValid = false;
+    if (!supported()) { cameraFailure = "unsupported_camera_signature"; return false; }
+    if (!ReadHealingMemory(0xB4B2BC, &world, 4) || !world) { cameraFailure = "world_frame_unavailable"; return false; }
+    if (!ReadHealingMemory(world + 0x65B8, &camera, 4) || !camera) { cameraFailure = "camera_pointer_unavailable"; return false; }
+    if (!(ReadHealingMemory(camera + 8, &result.position, sizeof(result.position))
         && ReadHealingMemory(camera + 0x14, &result.forward, sizeof(result.forward))
         && ReadHealingMemory(camera + 0x20, &result.left, sizeof(result.left))
-        && ReadHealingMemory(camera + 0x2C, &result.up, sizeof(result.up))
-        && ReadHealingMemory(0xC7B49C, &result.aspect, 4) && readFov(camera, result.fov)
-        && HighlightProjection::valid(result);
+        && ReadHealingMemory(camera + 0x2C, &result.up, sizeof(result.up)))) {
+        cameraFailure = "camera_basis_read_failed"; return false;
+    }
+    // 0x6830C1 loads camera+0x44 for argument 2 (aspect) of 0x5C3CC0.
+    // 0xC7B49C is argument 4 (far plane), not aspect.
+    if (!ReadHealingMemory(camera + 0x44, &result.aspect, 4)) { cameraFailure = "aspect_read_failed"; return false; }
+    if (!readFov(camera, result.fov)) return false;
+    cameraSample = result;
+    cameraSampleValid = true;
+    if (!std::isfinite(result.aspect) || result.aspect <= 0.1f || result.aspect >= 10) {
+        cameraFailure = "invalid_aspect"; return false;
+    }
+    if (!std::isfinite(result.fov) || result.fov <= 0.01f || result.fov >= 3.13f) {
+        cameraFailure = "invalid_fov"; return false;
+    }
+    if (!HighlightProjection::valid(result)) { cameraFailure = "invalid_camera_basis"; return false; }
+    cameraFailure = "ok";
+    return true;
 }
 
 void tick() {
@@ -122,10 +152,20 @@ void tick() {
 }
 
 std::string status() {
+    if (marks.empty()) {
+        HighlightProjection::Camera camera{};
+        cameraReady = readCamera(camera);
+        if (!cameraReady) failure = "camera_unavailable";
+        else if (failure == "camera_unavailable") failure = "idle";
+    }
     tick();
+    const auto finiteNumber = [](float value) { return std::isfinite(value) ? std::to_string(value) : "null"; };
     return "{\"renderer\":\"world_projection\",\"registered\":" + std::to_string(marks.size())
         + ",\"projected\":" + std::to_string(projected) + ",\"displayed\":" + std::to_string(displayed)
         + ",\"camera_ready\":" + (cameraReady ? "true" : "false")
+        + ",\"camera_error\":" + HealingJsonString(cameraFailure)
+        + ",\"camera_aspect\":" + (cameraSampleValid ? finiteNumber(cameraSample.aspect) : "null")
+        + ",\"camera_fov\":" + (cameraSampleValid ? finiteNumber(cameraSample.fov) : "null")
         + ",\"head_offset\":3,\"reason\":" + HealingJsonString(failure) + ",\"entries\":" + details + "}";
 }
 
@@ -157,7 +197,7 @@ std::string command(const std::string& input) {
     HighlightProjection::Camera camera{};
     if (!readCamera(camera)) {
         cameraReady = false; failure = "camera_unavailable";
-        return "error: camera unavailable; use highlight status";
+        return "error: camera unavailable (" + cameraFailure + "); use highlight status";
     }
     void* object = HealingObjectByGuid(guid);
     uint32_t type = 0;
