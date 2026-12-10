@@ -37,12 +37,20 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
 - Backward start/stop use the verified native movement controller action 0x20,
   bypassing the Lua movement wrappers. Startup must read movement bit 0x2 at
   player+0x9E8 before reporting ok (an already-arrived waypoint needs no movement).
+  Startup holds the action in `starting` for up to 750ms and verifies on later
+  main-thread ticks (at least 20ms after press). The pipe worker waits for this
+  result without blocking the game thread. Duplicate/updated segments do not
+  reset the startup deadline. Failure releases the action and retains the reason.
   Loss of this bit stops the action with backward_state_lost rather than retrying.
 - `backto status` returns JSON active, destination, heading, actual_facing,
   movement_flags, backward and status. Unavailable reads are null. The raw
   movement_flags here come from the live CMovement flag word at +0x9E8. This
   status is retained after arrived/passed_waypoint/manual_input/facing_failed,
   and includes native-start/stop or movement-state failures.
+  Startup diagnostics include starting, startup_verified, startup_started_ms,
+  startup_timeout_ms, flags_before, flags_after_call, controller_valid,
+  controller_flags_after_call, action_mask and action_timestamp. Controller
+  diagnostics describe the last press; movement_flags is the current live read.
 - Python supplies the arc geometry and successive headings. The DLL limits
   turning speed but does not generate a navigation path. Crossing the segment's
   end plane outside the arrival radius stops as passed_waypoint, not arrived.

@@ -2100,6 +2100,7 @@ std::string ExecuteHealingLuaQuery(const std::string& expression) {
 std::string HealingMemoryCommand(const std::string& input) {
     if (input == "castguid" || input.compare(0, 9, "castguid ") == 0) return GuidCasting::command(input);
     if (input == "backto status") return BackwardControl::snapshot();
+    if (input == "backto __startup_result") return BackwardControl::startupResult();
     if (input == "highlight" || input.compare(0, 10, "highlight ") == 0) return CreatureHighlight::command(input);
     if (input == "rightclickworld" || input.compare(0, 16, "rightclickworld ") == 0)
         return GroundTarget::command(input);
@@ -2393,9 +2394,22 @@ std::string DispatchHealingMemory(const std::string& command) {
     DWORD_PTR result = 0;
     const bool sent = SendMessageTimeoutW(g_wowWindow, kHealingStateMessage, 0, 0,
         SMTO_ABORTIFHUNG | SMTO_BLOCK, 1000, &result) != 0;
-    std::lock_guard<std::mutex> lock(g_healingMutex);
-    g_pendingHealingCommand.clear();
-    return sent ? g_healingResponse : "error: main thread timeout";
+    std::string response;
+    {
+        std::lock_guard<std::mutex> lock(g_healingMutex);
+        g_pendingHealingCommand.clear();
+        response = sent ? g_healingResponse : "error: main thread timeout";
+    }
+    // Wait only on the pipe worker, never inside the main-thread hook or mutex.
+    if (command != "backto __startup_result") {
+        const ULONGLONG waitStarted = GetTickCount64();
+        while (response == "pending: backward startup" && GetTickCount64() - waitStarted < 1500) {
+            Sleep(20);
+            response = DispatchHealingMemory("backto __startup_result");
+        }
+        if (response == "pending: backward startup") response = "error: backward startup verification timeout; use backto status";
+    }
+    return response;
 }
 
 // Quote untrusted pipe input as a Lua string; never interpolate executable text.

@@ -15,6 +15,12 @@ ULONGLONG lastTurn = 0;
 Vector3 segmentStart{};
 std::string status = "idle";
 HHOOK inputHook = nullptr;
+ULONGLONG startupAt = 0;
+bool starting = false, startupVerified = false;
+uint32_t flagsBefore = 0, flagsAfter = 0, actionTimestamp = 0;
+bool beforeValid = false, afterValid = false, controllerValid = false;
+uint32_t controllerFlags = 0;
+bool controllerFlagsValid = false;
 
 bool facing(float& value) {
     const unsigned char expected[] = {0xD9,0x86,0xC4,0x09,0,0};
@@ -51,11 +57,14 @@ bool nativeBackward(bool pressed) {
     if (!ReadHealingMemory(0x515090, actual, sizeof(actual)) || memcmp(expected, actual, sizeof(expected))) return false;
     __try {
         void* controller = *reinterpret_cast<void**>(0xBE1148);
+        if (pressed) controllerValid = controller != nullptr;
         if (!controller || !GetLocalPlayer()) return false;
         const uint32_t timestamp = *reinterpret_cast<uint32_t*>(0xCF0BC8);
+        if (pressed) actionTimestamp = timestamp;
         // MoveBackwardStart/Stop at 0x513E80/0x513EB0 use action mask 0x20.
         typedef void(__thiscall* Action)(void*, uint32_t, int, uint32_t, int);
         reinterpret_cast<Action>(0x515090)(controller, 0x20, pressed ? 1 : 0, timestamp, 0);
+        if (pressed) controllerFlagsValid = ReadHealingMemory(reinterpret_cast<uintptr_t>(controller) + 4, &controllerFlags, 4);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -63,6 +72,7 @@ bool nativeBackward(bool pressed) {
 void stop(const char* reason, bool forget = false) {
     const bool released = !active || nativeBackward(false);
     active = false;
+    starting = false;
     if (forget) haveTarget = false;
     status = reason;
     if (!released) status += ":native_stop_failed";
@@ -120,6 +130,7 @@ std::string start(const std::string& inputText) {
         && explicitHeading == supplied && (!supplied || std::fabs(requestedHeading - heading) < 0.00001f))
     {
         if (!active) return "error: backto stopped: " + status + "; use backto status";
+        if (starting) return "pending: backward startup";
         uint32_t flags = 0;
         if (!backwardFlags(flags) || !(flags & 2)) {
             stop("backward_state_lost");
@@ -160,17 +171,23 @@ std::string start(const std::string& inputText) {
     destination = {x, y, current.z}; heading = requestedHeading; explicitHeading = supplied;
     owner = GetPlayerGuid(); ownerObject = reinterpret_cast<uintptr_t>(GetLocalPlayer()); haveTarget = true;
     if (distance <= 0.5f) { stop("arrived"); return "ok"; }
+    if (!continuing) {
+        startupAt = GetTickCount64();
+        startupVerified = false;
+        beforeValid = backwardFlags(flagsBefore);
+        afterValid = false;
+        controllerValid = controllerFlagsValid = false;
+    }
     if (!continuing && !nativeBackward(true)) {
         nativeBackward(false); status = "native_start_failed";
         return "error: native backward movement failed";
     }
-    uint32_t flags = 0;
-    if (!backwardFlags(flags) || !(flags & 2)) {
-        nativeBackward(false); active = false; status = "backward_state_not_set";
-        return "error: player did not enter backward movement state";
+    if (!continuing) {
+        afterValid = backwardFlags(flagsAfter);
+        starting = true;
     }
-    active = true; status = "moving";
-    return "ok";
+    active = true; status = starting ? "starting" : "moving";
+    return starting ? "pending: backward startup" : "ok";
 }
 
 void tick() {
@@ -179,7 +196,13 @@ void tick() {
     if (GetPlayerGuid() != owner || reinterpret_cast<uintptr_t>(GetLocalPlayer()) != ownerObject
         || !ReadHealingPosition(GetLocalPlayer(), current)) { stop("player_changed", true); return; }
     uint32_t flags = 0;
-    if (!backwardFlags(flags) || !(flags & 2)) { stop("backward_state_lost"); return; }
+    const bool valid = backwardFlags(flags);
+    if (starting) {
+        const ULONGLONG elapsed = GetTickCount64() - startupAt;
+        if (elapsed >= 20 && valid && (flags & 2)) {
+            starting = false; startupVerified = true; status = "moving";
+        } else if (elapsed >= 750) { stop("backward_state_not_set"); return; }
+    } else if (!valid || !(flags & 2)) { stop("backward_state_lost"); return; }
     const float dx = destination.x - current.x, dy = destination.y - current.y;
     if (std::hypot(dx, dy) <= 0.5f) { stop("arrived"); return; }
     const float segmentX = destination.x - segmentStart.x;
@@ -194,6 +217,13 @@ void tick() {
     if (!setFacing(next)) stop("facing_failed");
 }
 
+std::string startupResult() {
+    tick();
+    if (starting) return "pending: backward startup";
+    if (startupVerified && (active || status == "arrived" || status == "passed_waypoint")) return "ok";
+    return "error: backto stopped: " + status + "; use backto status";
+}
+
 std::string snapshot() {
     tick();
     float actual = 0;
@@ -206,6 +236,15 @@ std::string snapshot() {
         + ",\"actual_facing\":" + (facing(actual) ? std::to_string(actual) : "null")
         + ",\"movement_flags\":" + (valid ? std::to_string(flags) : "null")
         + ",\"backward\":" + (valid ? (flags & 2 ? "true" : "false") : "null")
+        + ",\"starting\":" + (starting ? "true" : "false")
+        + ",\"startup_verified\":" + (startupVerified ? "true" : "false")
+        + ",\"startup_started_ms\":" + std::to_string(startupAt)
+        + ",\"startup_timeout_ms\":750"
+        + ",\"flags_before\":" + (beforeValid ? std::to_string(flagsBefore) : "null")
+        + ",\"flags_after_call\":" + (afterValid ? std::to_string(flagsAfter) : "null")
+        + ",\"controller_valid\":" + (controllerValid ? "true" : "false")
+        + ",\"controller_flags_after_call\":" + (controllerFlagsValid ? std::to_string(controllerFlags) : "null")
+        + ",\"action_mask\":32,\"action_timestamp\":" + std::to_string(actionTimestamp)
         + ",\"status\":" + HealingJsonString(status) + "}";
 }
 }
