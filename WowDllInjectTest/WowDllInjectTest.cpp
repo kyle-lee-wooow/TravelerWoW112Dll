@@ -835,7 +835,7 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
         }
 
         SetControlFont(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
-            L"路过自动拾取：4.5码 / 100ms，默认关闭。\r\n"
+            L"扫描4.5码，靠近3码拾取 / 100ms，默认关闭。\r\n"
             L"以下为原有拾取宏（可选中复制）：\r\n"
             L"拾取附近一轮：/run TravelerLoot(\"all\")\r\n"
             L"只拾取一具：/run TravelerLoot(\"one\")\r\n"

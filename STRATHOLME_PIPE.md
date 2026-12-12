@@ -111,7 +111,14 @@ a potentially consumed cast. Runtime validation of ground spells is outstanding.
 ### Persistent pass-by mode (game validation pending)
 
 Pipe: `lootpass on [radius] [interval_ms]`, `lootpass off`, `lootpass status`.
-Defaults: 4.5 world units / 100ms; bounds: 0.5-40 / integer 50-5000ms.
+Defaults: 4.5 world units scan radius / 100ms; bounds: 0.5-40 / integer 50-5000ms.
+Pass-by requests are gated to min(scan radius, 3.0) world units to avoid early
+edge interactions while approaching. Status reports interaction_radius.
+Before LOOT_OPENED, pass-by no-response timeout is 400ms (status field
+no_response_timeout_ms); that failure closes/releases the pending session and
+allows a retry 100ms later. Out-of-range and interaction_failed also use 100ms
+retry cooldown. Opened sessions still allow 3s for slot updates; legacy lootnear
+keeps its previous timeout. Late server replies remain a game-test concern.
 In game: `/run TravelerLootPass("on",4.5,100)` and
 `/run TravelerLootPass("off")`. Observer functions become available after the
 DLL's main-thread maintenance initializes. The mode defaults off. Repeated on
@@ -131,7 +138,8 @@ Mode is exclusive with lootnear, stops on off, inventory full, logout, character
 change, PLAYER_ENTERING_WORLD or PLAYER_DEAD. A single interaction failure is
 recorded without disabling pass-by scanning. Temporary failures (out_of_range,
 no_loot_response, loot_window_blocked, interaction_failed, disappeared,
-game_error, closed_with_items) retry after 2s, or after at least 250ms when
+game_error, closed_with_items) retry after 2s except the fast failures above,
+or after at least 250ms when
 1 world unit closer than the failed request. Successful/terminal GUIDs remain
 skipped until a new off/on session. Bind confirmation is terminal for that GUID;
 inventory full stops the mode. Runtime/observer/enumeration failures can stop it.

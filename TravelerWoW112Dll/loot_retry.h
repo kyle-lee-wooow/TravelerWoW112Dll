@@ -3,7 +3,12 @@
 #include <string>
 
 namespace LootRetry {
-struct Failure { uint64_t at; float distance; };
+struct Failure { uint64_t at; float distance; uint64_t cooldown = 2000; };
+inline uint64_t cooldown(const std::string& reason) {
+    return reason == "no_loot_response" || reason == "out_of_range" || reason == "interaction_failed" ? 100 : 2000;
+}
+inline uint64_t responseTimeout(bool pass, bool opened) { return pass && !opened ? 400 : 3000; }
+inline bool withinInteractionRange(bool pass, float distance) { return !pass || distance <= 3.0f; }
 inline bool temporary(const std::string& reason) {
     return reason == "out_of_range" || reason == "no_loot_response"
         || reason == "loot_window_blocked" || reason == "interaction_failed"
@@ -11,6 +16,6 @@ inline bool temporary(const std::string& reason) {
 }
 inline bool ready(const Failure& failure, uint64_t now, float distance) {
     const uint64_t elapsed = now - failure.at;
-    return elapsed >= 2000 || (elapsed >= 250 && distance <= failure.distance - 1.0f);
+    return elapsed >= failure.cooldown || (elapsed >= 250 && distance <= failure.distance - 1.0f);
 }
 }

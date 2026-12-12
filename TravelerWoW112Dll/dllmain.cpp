@@ -1279,7 +1279,7 @@ void RecordLootFailure(const std::string& reason) {
     g_lootLastFailure = reason;
     ++g_lootFailures[reason];
     if (g_lootPass && g_lootBest) {
-        if (LootRetry::temporary(reason)) g_lootRetry[g_lootBest] = {GetTickCount64(), g_lootDistance};
+        if (LootRetry::temporary(reason)) g_lootRetry[g_lootBest] = {GetTickCount64(), g_lootDistance, LootRetry::cooldown(reason)};
         else g_lootRetry.erase(g_lootBest);
     }
 }
@@ -1295,6 +1295,8 @@ std::string LootStatusJson() {
         << ",\"observed_max_success_distance\":" << (g_lootSucceeded ? std::to_string(g_lootMaxSuccessDistance) : "null")
         << ",\"last_failure\":" << HealingJsonString(g_lootLastFailure)
         << ",\"retry_waiting\":" << g_lootRetry.size()
+        << ",\"interaction_radius\":" << (g_lootPass ? (std::min)(g_lootRadius, 3.0f) : g_lootRadius)
+        << ",\"no_response_timeout_ms\":" << LootRetry::responseTimeout(g_lootPass, false)
         << ",\"reason\":" << HealingJsonString(g_lootStatus) << ",\"failures\":{";
     bool first = true;
     for (const auto& failure : g_lootFailures) {
@@ -1340,6 +1342,7 @@ int __cdecl FindNearbyLoot(uint64_t guid, int) {
         || !ReadHealingMemory(descriptors + 0x23C, &flags, 4) || !(flags & 1)
         || !ReadHealingPosition(object, position)) return 1;
     const float distance = Distance3D(g_lootOrigin, position);
+    if (!LootRetry::withinInteractionRange(g_lootPass, distance)) return 1;
     if (g_lootPass && retry != g_lootRetry.end() && !LootRetry::ready(retry->second, GetTickCount64(), distance)) return 1;
     if (distance < g_lootDistance) { g_lootDistance = distance; g_lootBest = guid; }
     return 1;
@@ -1478,7 +1481,7 @@ void TickNearbyLoot() {
         }
         else {
             // Wait for the server/window instead of overwriting its current corpse.
-            if (now - g_lootLastTick > 3000) {
+            if (now - g_lootLastTick >= LootRetry::responseTimeout(g_lootPass, state == 2)) {
                 if (!g_lootContinue) StopNearbyLoot(state == 2 ? "loot_window_blocked" : "no_loot_response");
                 else {
                     RecordLootFailure(!HealingObjectByGuid(g_lootBest) ? "disappeared" : state == 2 ? "loot_window_blocked" : "no_loot_response");
