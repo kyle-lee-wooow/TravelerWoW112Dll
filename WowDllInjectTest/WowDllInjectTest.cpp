@@ -516,6 +516,7 @@ enum RouteControlId {
     IDC_OUTPUT,
     IDC_EXIT,
     IDC_TESTPOS_ENABLE, IDC_TESTPOS_X, IDC_TESTPOS_Y, IDC_TESTPOS_Z, IDC_TESTPOS_APPLY,
+    IDC_LOOTPASS_ON, IDC_LOOTPASS_OFF, IDC_LOOTPASS_STATUS, IDC_LOOT_MACROS,
 };
 
 constexpr UINT WM_APP_COMMAND_RESULT = WM_APP + 201;
@@ -734,6 +735,9 @@ void SetTaskPage(HWND window, int page) {
     for (const int id : movementControls) {
         ShowWindow(GetDlgItem(window, id), page == 2 ? SW_SHOW : SW_HIDE);
     }
+    for (const int id : {IDC_LOOTPASS_ON, IDC_LOOTPASS_OFF, IDC_LOOTPASS_STATUS, IDC_LOOT_MACROS}) {
+        ShowWindow(GetDlgItem(window, id), page == 3 ? SW_SHOW : SW_HIDE);
+    }
 #if defined(TRAVELER_TEST_POSITION_WRITE)
     for (int id : {IDC_TESTPOS_ENABLE, IDC_TESTPOS_X, IDC_TESTPOS_Y, IDC_TESTPOS_Z, IDC_TESTPOS_APPLY})
         ShowWindow(GetDlgItem(window, id), page == 2 ? SW_SHOW : SW_HIDE);
@@ -774,6 +778,8 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
         TabCtrl_InsertItem(taskTab, 1, &tabItem);
         tabItem.pszText = const_cast<LPWSTR>(L"移动工具");
         TabCtrl_InsertItem(taskTab, 2, &tabItem);
+        tabItem.pszText = const_cast<LPWSTR>(L"辅助工具");
+        TabCtrl_InsertItem(taskTab, 3, &tabItem);
 #if defined(TRAVELER_TEST_POSITION_WRITE)
         SetControlFont(CreateWindowExW(0, L"BUTTON", L"启用 XYZ 写入测试（当前角色）", WS_CHILD | BS_AUTOCHECKBOX,
             32, 178, 330, 20, window, reinterpret_cast<HMENU>(IDC_TESTPOS_ENABLE), nullptr, nullptr));
@@ -816,6 +822,9 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
             { IDC_SPEED_APPLY, L"应用速度", 42, 142, 100 },
             { IDC_SPEED_RESET, L"恢复默认", 152, 142, 100 },
             { IDC_SPEED_READ, L"读取速度", 262, 142, 100 },
+            { IDC_LOOTPASS_ON, L"开启自动拾取", 32, 102, 116 },
+            { IDC_LOOTPASS_OFF, L"关闭自动拾取", 154, 102, 116 },
+            { IDC_LOOTPASS_STATUS, L"拾取状态", 276, 102, 116 },
             { IDC_EXIT, L"退出界面", 308, 345, 100 },
         };
         for (const auto& button : buttons) {
@@ -824,6 +833,15 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
                 button.x, button.y, button.width, 30,
                 window, reinterpret_cast<HMENU>(button.id), nullptr, nullptr));
         }
+
+        SetControlFont(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
+            L"路过自动拾取：4.5码 / 100ms，默认关闭。\r\n"
+            L"以下为原有拾取宏（可选中复制）：\r\n"
+            L"拾取附近一轮：/run TravelerLoot(\"all\")\r\n"
+            L"只拾取一具：/run TravelerLoot(\"one\")\r\n"
+            L"停止本轮拾取：/run TravelerLoot(\"stop\")",
+            WS_CHILD | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
+            32, 142, 360, 91, window, reinterpret_cast<HMENU>(IDC_LOOT_MACROS), nullptr, nullptr));
 
         SetControlFont(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"DLL 已连接，可以录制、播放路线或自动钓鱼。",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
@@ -920,6 +938,15 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
 
         const std::string routeName = GetRouteName(window);
         switch (controlId) {
+        case IDC_LOOTPASS_ON:
+            SendRouteUiCommand(window, "lootpass on 4.5 100");
+            return 0;
+        case IDC_LOOTPASS_OFF:
+            SendRouteUiCommand(window, "lootpass off");
+            return 0;
+        case IDC_LOOTPASS_STATUS:
+            SendRouteUiCommand(window, "lootpass status");
+            return 0;
         case IDC_REFRESH_CLIENTS:
             RefreshClientsAsync(window);
             SetOutput(window, "正在后台刷新客户端...");

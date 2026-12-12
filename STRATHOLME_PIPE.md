@@ -108,6 +108,33 @@ a potentially consumed cast. Runtime validation of ground spells is outstanding.
 
 ## Loot parameters and status
 
+### Persistent pass-by mode (game validation pending)
+
+Pipe: `lootpass on [radius] [interval_ms]`, `lootpass off`, `lootpass status`.
+Defaults: 4.5 world units / 100ms; bounds: 0.5-40 / integer 50-5000ms.
+In game: `/run TravelerLootPass("on",4.5,100)` and
+`/run TravelerLootPass("off")`. Observer functions become available after the
+DLL's main-thread maintenance initializes. The mode defaults off. Repeated on
+updates parameters without resetting GUID history or starting another task.
+
+The DLL scans continuously, including when no corpse is nearby, and serializes
+native corpse interactions. It issues no target-selection or movement command.
+LootFrame OnShow is hidden while this mode owns the loot session; its OnHide
+handler is suppressed for that session so hiding does not close the loot request.
+Addon replacement frames and combat/movement behavior require game testing.
+Every loot slot (including money/quest slots) is attempted once per session.
+Bind confirmations are not accepted: `bind_confirmation_required` is reported;
+remaining or locked slots yield closed_with_items/loot_window_blocked. Unknown
+server failures remain game_error/no_loot_response rather than guessed causes.
+
+Mode is exclusive with lootnear, stops on off, inventory full, logout, character
+change, PLAYER_ENTERING_WORLD or PLAYER_DEAD. GUIDs are not retried until a new
+off/on session. Status adds enabled, radius, interval_ms, last_failure and
+observed_max_success_distance (null before a success). The latter is distance
+at request time for successful sessions, not a proven server distance limit.
+Test 4.5/6/8/10 and 40+ corpses in game. All counters describe corpse sessions,
+not item counts; partial sessions count as failures.
+
 Legacy `TravelerLoot("all")`, `TravelerLoot("one")`, `TravelerLoot("stop")`
 retain 200ms / 20-corpse / 4.5-unit defaults and their bounded batch behavior.
 

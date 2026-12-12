@@ -26,6 +26,20 @@ class LootTests(unittest.TestCase):
         self.event('LOOT_OPENED')
         self.assertEqual(self.g.calls,0)
 
+    def test_pass_switch_and_death(self):
+        self.g.TravelerLootPass('on', 6, 100)
+        self.assertEqual(self.g.Traveler112LootPassRequest,1)
+        self.assertEqual(self.g.Traveler112LootPassRadius,6)
+        self.g.Traveler112LootPass=1
+        self.event('PLAYER_DEAD')
+        self.assertEqual(self.g.Traveler112LootPass,0)
+        self.assertEqual(self.g.Traveler112LootPassRequest,2)
+
+    def test_binding_confirmation_is_reported(self):
+        self.g.Traveler112LootActive=1
+        self.event('LOOT_BIND_CONFIRM')
+        self.assertEqual(self.g.Traveler112LootFailure,'bind_confirmation_required')
+
     def test_batch_loots_once_then_waits(self):
         self.g.TravelerLoot('all')
         self.assertEqual(self.g.Traveler112LootRequest,2)
