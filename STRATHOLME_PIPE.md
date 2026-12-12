@@ -128,12 +128,20 @@ remaining or locked slots yield closed_with_items/loot_window_blocked. Unknown
 server failures remain game_error/no_loot_response rather than guessed causes.
 
 Mode is exclusive with lootnear, stops on off, inventory full, logout, character
-change, PLAYER_ENTERING_WORLD or PLAYER_DEAD. GUIDs are not retried until a new
-off/on session. Status adds enabled, radius, interval_ms, last_failure and
+change, PLAYER_ENTERING_WORLD or PLAYER_DEAD. A single interaction failure is
+recorded without disabling pass-by scanning. Temporary failures (out_of_range,
+no_loot_response, loot_window_blocked, interaction_failed, disappeared,
+game_error, closed_with_items) retry after 2s, or after at least 250ms when
+1 world unit closer than the failed request. Successful/terminal GUIDs remain
+skipped until a new off/on session. Bind confirmation is terminal for that GUID;
+inventory full stops the mode. Runtime/observer/enumeration failures can stop it.
+Only one corpse request is pending at a time. Repeated on preserves retry history.
+Status adds retry_waiting (temporary-failure GUID count), enabled, radius, interval_ms, last_failure and
 observed_max_success_distance (null before a success). The latter is distance
 at request time for successful sessions, not a proven server distance limit.
 Test 4.5/6/8/10 and 40+ corpses in game. All counters describe corpse sessions,
-not item counts; partial sessions count as failures.
+not item counts; partial sessions count as failures. attempted includes retries;
+processed=succeeded+failed, so a failed then successful GUID contributes to both.
 
 Legacy `TravelerLoot("all")`, `TravelerLoot("one")`, `TravelerLoot("stop")`
 retain 200ms / 20-corpse / 4.5-unit defaults and their bounded batch behavior.

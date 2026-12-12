@@ -1,0 +1,14 @@
+#include "../TravelerWoW112Dll/loot_retry.h"
+#include <cassert>
+int main() {
+    const LootRetry::Failure failure{1000, 4.5f};
+    assert(!LootRetry::ready(failure, 1249, 2.0f));
+    assert(LootRetry::ready(failure, 1250, 3.5f));
+    assert(!LootRetry::ready(failure, 1250, 3.6f));
+    assert(!LootRetry::ready(failure, 2999, 4.5f));
+    assert(LootRetry::ready(failure, 3000, 4.5f));
+    for (const auto* reason : {"out_of_range", "no_loot_response", "loot_window_blocked", "interaction_failed", "disappeared", "game_error", "closed_with_items"})
+        assert(LootRetry::temporary(reason));
+    for (const auto* reason : {"inventory_full", "bind_confirmation_required", "stopped", "character_changed"})
+        assert(!LootRetry::temporary(reason));
+}

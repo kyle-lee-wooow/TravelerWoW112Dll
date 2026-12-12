@@ -1253,6 +1253,7 @@ bool ReadHealingSpellbook(std::vector<std::string>& spells) {
     return true;
 }
 
+#include "loot_retry.h"
 std::atomic<bool> g_lootAll(false);
 const UINT kLootTickMessage = WM_APP + 0x221;
 std::vector<uint64_t> g_lootAttempted; // Game main thread only.
@@ -1271,11 +1272,16 @@ std::unordered_map<std::string, unsigned> g_lootFailures;
 bool g_lootPass = false;
 float g_lootMaxSuccessDistance = 0;
 std::string g_lootLastFailure;
+std::unordered_map<uint64_t, LootRetry::Failure> g_lootRetry;
 
 void RecordLootFailure(const std::string& reason) {
     ++g_lootFailed;
     g_lootLastFailure = reason;
     ++g_lootFailures[reason];
+    if (g_lootPass && g_lootBest) {
+        if (LootRetry::temporary(reason)) g_lootRetry[g_lootBest] = {GetTickCount64(), g_lootDistance};
+        else g_lootRetry.erase(g_lootBest);
+    }
 }
 
 std::string LootStatusJson() {
@@ -1288,6 +1294,7 @@ std::string LootStatusJson() {
         << ",\"radius\":" << g_lootRadius << ",\"interval_ms\":" << g_lootInterval
         << ",\"observed_max_success_distance\":" << (g_lootSucceeded ? std::to_string(g_lootMaxSuccessDistance) : "null")
         << ",\"last_failure\":" << HealingJsonString(g_lootLastFailure)
+        << ",\"retry_waiting\":" << g_lootRetry.size()
         << ",\"reason\":" << HealingJsonString(g_lootStatus) << ",\"failures\":{";
     bool first = true;
     for (const auto& failure : g_lootFailures) {
@@ -1318,7 +1325,10 @@ void StopNearbyLoot(const char* reason) {
 }
 
 int __cdecl FindNearbyLoot(uint64_t guid, int) {
-    if (!guid || std::find(g_lootAttempted.begin(), g_lootAttempted.end(), guid) != g_lootAttempted.end()) return 1;
+    if (!guid) return 1;
+    const auto retry = g_lootRetry.find(guid);
+    if (std::find(g_lootAttempted.begin(), g_lootAttempted.end(), guid) != g_lootAttempted.end()
+        && (!g_lootPass || retry == g_lootRetry.end())) return 1;
     void* object = HealingObjectByGuid(guid);
     uintptr_t descriptors = 0;
     uint32_t type = 0, hp = 1, flags = 0;
@@ -1330,6 +1340,7 @@ int __cdecl FindNearbyLoot(uint64_t guid, int) {
         || !ReadHealingMemory(descriptors + 0x23C, &flags, 4) || !(flags & 1)
         || !ReadHealingPosition(object, position)) return 1;
     const float distance = Distance3D(g_lootOrigin, position);
+    if (g_lootPass && retry != g_lootRetry.end() && !LootRetry::ready(retry->second, GetTickCount64(), distance)) return 1;
     if (distance < g_lootDistance) { g_lootDistance = distance; g_lootBest = guid; }
     return 1;
 }
@@ -1365,6 +1376,7 @@ std::string LootNearbyOnce() {
     if (!ExecuteLuaOnMainThread("Traveler112LootState=1; Traveler112LootItems=0; Traveler112LootActive=1; Traveler112LootComplete=0; Traveler112LootFailure=nil"))
         return "error: loot observer failed";
     g_lootAttempted.push_back(g_lootBest);
+    g_lootLastTick = GetTickCount64();
     ++g_lootRound;
     if (!object || !CallLootUnit(object)) {
         RecordLootFailure(object ? "interaction_failed" : "disappeared");
@@ -1381,6 +1393,7 @@ std::string StartNearbyLoot(bool all, unsigned interval = 200, unsigned limit = 
     if (!EnsureNearbyLootLua()) return "error: loot observer unavailable";
     if (g_lootPending || g_lootAll.load()) return "error: loot already running; use lootnear stop";
     g_lootAttempted.clear();
+    g_lootRetry.clear();
     g_lootSucceeded = g_lootFailed = g_lootRound = 0;
     g_lootFailures.clear();
     g_lootMaxSuccessDistance = 0; g_lootLastFailure.clear();
@@ -1402,6 +1415,7 @@ std::string StartLootPass(float radius, unsigned interval) {
     if (!g_lootPass && (g_lootPending || g_lootAll.load())) return "error: lootnear already running";
     if (!g_lootPass) {
         g_lootAttempted.clear(); g_lootFailures.clear(); g_lootLastFailure.clear();
+        g_lootRetry.clear();
         g_lootSucceeded = g_lootFailed = g_lootRound = 0; g_lootMaxSuccessDistance = 0;
         g_lootPlayer = GetPlayerGuid(); g_lootStarted = GetTickCount64();
     }
@@ -1458,7 +1472,7 @@ void TickNearbyLoot() {
         else if (state == 3) {
             double complete = 0;
             ReadHealingLuaGlobal("Traveler112LootComplete", &complete, nullptr, 0);
-            if (complete == 1) { ++g_lootSucceeded; g_lootMaxSuccessDistance = (std::max)(g_lootMaxSuccessDistance, g_lootDistance); }
+            if (complete == 1) { ++g_lootSucceeded; g_lootRetry.erase(g_lootBest); g_lootMaxSuccessDistance = (std::max)(g_lootMaxSuccessDistance, g_lootDistance); }
             else RecordLootFailure("closed_with_items");
             g_lootPending = false; ExecuteLuaOnMainThread("Traveler112LootActive=0");
         }
@@ -1483,6 +1497,9 @@ void TickNearbyLoot() {
     if (now - g_lootLastTick < g_lootInterval) return;
     const std::string result = LootNearbyOnce();
     if (g_lootPass && result == "empty") { g_lootLastTick = now; g_lootStatus = "scanning"; return; }
+    if (g_lootPass && result == "error: loot interaction failed or unsupported client") {
+        g_lootStatus = "scanning"; return;
+    }
     if (result != "ok") StopNearbyLoot(result == "empty" ? "completed" : "interaction_failed");
 }
 
