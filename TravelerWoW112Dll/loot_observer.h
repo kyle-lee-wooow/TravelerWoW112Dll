@@ -33,6 +33,12 @@ if not Traveler112LootFrame then
    elseif old then old() end
   end)
  end
+ local function finishEmptyLoot()
+  if Traveler112LootComplete==1 then return end
+  -- Completion is established by the empty slots, not a UI close callback.
+  Traveler112LootItems=0 Traveler112LootComplete=1 Traveler112LootState=3
+  CloseLoot()
+ end
  function TravelerLoot(mode,interval,maxCount,radius)
   if interval~=nil or maxCount~=nil or radius~=nil then
    if mode~='all' or type(interval)~='number' or interval~=math.floor(interval) or interval<50 or interval>5000
@@ -62,10 +68,10 @@ if not Traveler112LootFrame then
    Traveler112LootItems=GetNumLootItems() or 0
    -- One pass per window. Locked/full/confirmation slots are never spammed.
    for i=Traveler112LootItems,1,-1 do LootSlot(i) end
-   if (GetNumLootItems() or 0)==0 then Traveler112LootComplete=1; CloseLoot() end
+   if (GetNumLootItems() or 0)==0 then finishEmptyLoot() end
   elseif event=='LOOT_SLOT_CLEARED' and Traveler112LootActive==1 then
    Traveler112LootItems=GetNumLootItems() or 0
-   if Traveler112LootItems==0 then Traveler112LootComplete=1; CloseLoot() end
+   if Traveler112LootItems==0 then finishEmptyLoot() end
   elseif event=='UI_ERROR_MESSAGE' and Traveler112LootActive==1 then
    if arg1==ERR_INV_FULL then Traveler112LootFailure='inventory_full'
    elseif arg1==ERR_TOO_FAR_TO_INTERACT or arg1==ERR_OUT_OF_RANGE then Traveler112LootFailure='out_of_range'

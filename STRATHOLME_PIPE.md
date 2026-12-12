@@ -173,8 +173,12 @@ selection only; it does not extend server interaction range or move the player.
 
 Counters reset at the start of an accepted batch. attempted counts selected
 corpses, processed=succeeded+failed, and any pending corpse is not processed yet.
-Success requires observing an empty loot window and its closure. Merely closing
-a window does not imply success. Reasons can include inventory_full,
+Success requires observing empty loot slots. The observer marks completion
+before calling CloseLoot; the main-thread state machine accepts that completion
+without waiting for LOOT_CLOSED, which hidden frames may not deliver. The next
+corpse is eligible on the next tick once interval_ms has elapsed since the last
+request; there is no mandatory 3s timeout or 2s retry delay on success. Merely
+closing a window does not imply success. Reasons can include inventory_full,
 out_of_range, disappeared, game_error, closed_with_items, loot_window_blocked,
 no_loot_response, interaction_failed, stopped, logged_out and character_changed.
 Unknown server failures remain game_error/no_loot_response, not guessed causes.

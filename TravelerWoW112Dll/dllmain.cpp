@@ -1464,14 +1464,14 @@ void TickNearbyLoot() {
         if (!ReadHealingLuaGlobal("Traveler112LootState", &state, nullptr, 0)) { StopNearbyLoot("observer_read_failed"); return; }
         char failure[128]{};
         ReadHealingLuaGlobal("Traveler112LootFailure", nullptr, failure, sizeof(failure));
+        double complete = 0;
+        ReadHealingLuaGlobal("Traveler112LootComplete", &complete, nullptr, 0);
         if (failure[0]) {
             if (!strcmp(failure, "inventory_full")) { StopNearbyLoot("inventory_full"); return; }
             RecordLootFailure(failure); g_lootPending = false;
             ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
         }
-        else if (state == 3) {
-            double complete = 0;
-            ReadHealingLuaGlobal("Traveler112LootComplete", &complete, nullptr, 0);
+        else if (complete == 1 || state == 3) {
             if (complete == 1) { ++g_lootSucceeded; g_lootRetry.erase(g_lootBest); g_lootMaxSuccessDistance = (std::max)(g_lootMaxSuccessDistance, g_lootDistance); }
             else RecordLootFailure("closed_with_items");
             g_lootPending = false; ExecuteLuaOnMainThread("Traveler112LootActive=0");

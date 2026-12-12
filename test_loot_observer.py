@@ -60,6 +60,27 @@ class LootTests(unittest.TestCase):
         self.assertEqual(self.g.Traveler112LootActive,0)
         self.assertEqual(self.g.Traveler112LootRequest,0)
 
+    def test_empty_slots_complete_without_closed_event(self):
+        self.g.Traveler112LootActive=1
+        self.g.Traveler112LootPass=1
+        self.event('LOOT_OPENED')
+        self.assertEqual(self.g.Traveler112LootState,2)
+        self.g.slots=0
+        self.event('LOOT_SLOT_CLEARED')
+        self.assertEqual(self.g.Traveler112LootComplete,1)
+        self.assertEqual(self.g.Traveler112LootState,3)
+        self.assertEqual(self.g.closed,1)
+        self.event('LOOT_SLOT_CLEARED')
+        self.assertEqual(self.g.closed,1)
+
+    def test_already_empty_open_completes_without_closed_event(self):
+        self.g.Traveler112LootActive=1
+        self.g.slots=0
+        self.event('LOOT_OPENED')
+        self.assertEqual(self.g.Traveler112LootComplete,1)
+        self.assertEqual(self.g.Traveler112LootState,3)
+        self.assertEqual(self.g.closed,1)
+
     def test_configurable_request_and_legacy_defaults(self):
         self.g.TravelerLoot('all',100,40,8)
         self.assertEqual(self.g.Traveler112LootInterval,100)
