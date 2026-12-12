@@ -13,25 +13,12 @@ if not Traveler112LootFrame then
  Traveler112LootPassRequest=0
  function TravelerLootPass(mode,radius,interval)
   if mode=='off' then Traveler112LootPassRequest=2 return end
-  radius=radius or 4.5 interval=interval or 100
+  radius=radius or 4.5 interval=interval or 50
   if mode~='on' or type(radius)~='number' or radius~=radius or radius<0.5 or radius>40
    or type(interval)~='number' or interval~=math.floor(interval) or interval<50 or interval>5000 then
    error('Usage: TravelerLootPass("on", radius 0.5-40, interval 50-5000ms) / "off"')
   end
   Traveler112LootPassRadius=radius Traveler112LootPassInterval=interval Traveler112LootPassRequest=1
- end
- if LootFrame and not Traveler112LootHideHook then
-  Traveler112LootHideHook=1
-  local old=LootFrame:GetScript('OnShow')
-  local oldHide=LootFrame:GetScript('OnHide')
-  LootFrame:SetScript('OnHide',function()
-   if Traveler112LootPass==1 and Traveler112LootActive==1 then return end
-   if oldHide then oldHide() end
-  end)
-  LootFrame:SetScript('OnShow',function()
-   if Traveler112LootPass==1 and Traveler112LootActive==1 then this:Hide()
-   elseif old then old() end
-  end)
  end
  local function finishEmptyLoot()
   if Traveler112LootComplete==1 then return end
@@ -63,7 +50,6 @@ if not Traveler112LootFrame then
   elseif event=='LOOT_BIND_CONFIRM' and Traveler112LootActive==1 then
    Traveler112LootFailure='bind_confirmation_required'
   elseif event=='LOOT_OPENED' and Traveler112LootActive==1 then
-   if Traveler112LootPass==1 and LootFrame then LootFrame:Hide() end
    Traveler112LootState=2
    Traveler112LootItems=GetNumLootItems() or 0
    -- One pass per window. Locked/full/confirmation slots are never spammed.

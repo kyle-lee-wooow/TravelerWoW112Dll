@@ -1,6 +1,15 @@
 #include "../TravelerWoW112Dll/loot_retry.h"
 #include <cassert>
 int main() {
+    assert(LootRetry::trigger(true, 4.5f, true));
+    assert(!LootRetry::trigger(true, 4.5f, false));
+    assert(!LootRetry::trigger(true, 4.6f, true));
+    assert(LootRetry::trigger(true, 3.0f, false));
+    assert(!LootRetry::lateResponseGrace(true, false, 399));
+    assert(LootRetry::lateResponseGrace(true, false, 400));
+    assert(LootRetry::lateResponseGrace(true, false, 599));
+    assert(!LootRetry::lateResponseGrace(true, false, 600));
+    assert(!LootRetry::lateResponseGrace(true, true, 500));
     assert(LootRetry::withinInteractionRange(true, 3.0f));
     assert(!LootRetry::withinInteractionRange(true, 3.01f));
     assert(LootRetry::withinInteractionRange(false, 4.5f));

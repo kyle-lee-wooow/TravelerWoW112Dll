@@ -11,6 +11,7 @@ uint64_t owner = 0;
 uintptr_t ownerObject = 0;
 Vector3 destination{};
 float heading = 0;
+float turnDegreesPerSecond = 30;
 ULONGLONG lastTurn = 0;
 Vector3 segmentStart{};
 std::string status = "idle";
@@ -133,14 +134,20 @@ std::string start(const std::string& inputText) {
     if (!(args >> x >> y) || !std::isfinite(x) || !std::isfinite(y)) return "error: use backto <x> <y> [facing]";
     args >> std::ws;
     const bool supplied = !args.eof();
-    if (supplied && (!(args >> requestedHeading) || (args >> extra)
+    if (supplied && (!(args >> requestedHeading)
         || !std::isfinite(requestedHeading) || requestedHeading < 0 || requestedHeading >= tau))
         return "error: facing must be radians in [0, 2*pi)";
+    float requestedSpeed = 30;
+    args >> std::ws;
+    if (!args.eof() && (!(args >> requestedSpeed) || !std::isfinite(requestedSpeed)
+        || requestedSpeed < 30 || requestedSpeed > 90)) return "error: turn speed must be 30-90 degrees/sec";
+    if (args >> extra) return "error: use backto <x> <y> [facing [turn_deg_per_sec]]";
     if (haveTarget && owner == GetPlayerGuid() && ownerObject == reinterpret_cast<uintptr_t>(GetLocalPlayer())
         && destination.x == x && destination.y == y
         && explicitHeading == supplied && (!supplied || std::fabs(requestedHeading - heading) < 0.00001f))
     {
         if (!active) return "error: backto stopped: " + status + "; use backto status";
+        turnDegreesPerSecond = requestedSpeed;
         if (starting) return "pending: backward startup";
         uint32_t flags = 0;
         if (!backwardFlags(flags) || !(flags & 2)) {
@@ -186,6 +193,7 @@ std::string start(const std::string& inputText) {
     }
     segmentStart = current;
     destination = {x, y, current.z}; heading = requestedHeading; explicitHeading = supplied;
+    turnDegreesPerSecond = requestedSpeed;
     owner = GetPlayerGuid(); ownerObject = reinterpret_cast<uintptr_t>(GetLocalPlayer()); haveTarget = true;
     if (distance <= 0.5f) { stop("arrived"); return "ok"; }
     if (!continuing) {
@@ -236,7 +244,7 @@ void tick() {
     const ULONGLONG now = GetTickCount64();
     const float seconds = static_cast<float>(now - lastTurn) / 1000.0f;
     lastTurn = now;
-    const float next = TurningMath::advance(actual, heading, seconds);
+    const float next = TurningMath::advance(actual, heading, seconds, turnDegreesPerSecond);
     if (!setFacing(next)) stop("facing_failed");
 }
 
@@ -256,6 +264,7 @@ std::string snapshot() {
         + ",\"destination\":" + (haveTarget ? "{\"x\":" + std::to_string(destination.x)
             + ",\"y\":" + std::to_string(destination.y) + "}" : "null")
         + ",\"heading\":" + (haveTarget ? std::to_string(heading) : "null")
+        + ",\"turn_deg_per_sec\":" + std::to_string(turnDegreesPerSecond)
         + ",\"actual_facing\":" + (facing(actual) ? std::to_string(actual) : "null")
         + ",\"movement_flags\":" + (valid ? std::to_string(flags) : "null")
         + ",\"backward\":" + (valid ? (flags & 2 ? "true" : "false") : "null")

@@ -4,7 +4,7 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
 
 ## Movement
 
-- `backto <x> <y> [facing]` returns `ok` or `error: ...`. Coordinates are raw
+- `backto <x> <y> [facing [turn_deg_per_sec]]` returns `ok` or `error: ...`. Coordinates are raw
   world X/Y, without target-distance fitting. Facing is radians in [0, 2*pi),
   zero along +X, positive towards +Y. `healstate.player.facing` uses the same
   value and is null when the guarded read fails.
@@ -16,7 +16,9 @@ Pipe: `\\.\pipe\TravelerRouteControl_PID_<pid>`.
 - The client movement setter and Lua backward start/stop run on the game thread.
   A 20ms maintenance request checks arrival and crossing the waypoint end plane.
   Heading moves towards the requested value along the shortest angular path,
-  at no more than pi/6 radians (30 degrees) per second. Tick elapsed time is
+  at the requested 30-90 degrees per second (default 30; status turn_deg_per_sec).
+  Speed updates on an identical active target do not restart motion. Invalid
+  speed/extra arguments leave the current action unchanged. Tick elapsed time is
   capped at 20ms so delayed ticks cannot accumulate a sudden turn. A new segment
   updates the target without stopping/restarting backward motion or snapping
   facing. Arrival threshold is 0.5 world units. Actual scheduling
@@ -111,24 +113,29 @@ a potentially consumed cast. Runtime validation of ground spells is outstanding.
 ### Persistent pass-by mode (game validation pending)
 
 Pipe: `lootpass on [radius] [interval_ms]`, `lootpass off`, `lootpass status`.
-Defaults: 4.5 world units scan radius / 100ms; bounds: 0.5-40 / integer 50-5000ms.
-Pass-by requests are gated to min(scan radius, 3.0) world units to avoid early
-edge interactions while approaching. Status reports interaction_radius.
+Defaults: 4.5 world units scan radius / 50ms; bounds: 0.5-40 / integer 50-5000ms.
+Pass-by requests trigger within 3 units, or within 4.5 units while approaching,
+as measured by position-sampled velocity dotted with the corpse direction.
+The configured scan radius remains an outer bound. Status reports interaction_radius
+and approach_trigger_radius. Stationary/outgoing edge requests remain excluded.
 Before LOOT_OPENED, pass-by no-response timeout is 400ms (status field
-no_response_timeout_ms); that failure closes/releases the pending session and
-allows a retry 100ms later. Out-of-range and interaction_failed also use 100ms
+no_response_timeout_ms); from 400-600ms the same corpse retains its active
+observer (waiting_late_response), without CloseLoot or switching GUID. Only at
+600ms is it closed/released, allowing a retry 100ms later. This bounded grace
+accepts late LOOT_OPENED without attributing it to a different in-flight corpse.
+Responses later than the grace remain an unverified limitation of GUID-less events.
+Out-of-range and interaction_failed also use 100ms
 retry cooldown. Opened sessions still allow 3s for slot updates; legacy lootnear
 keeps its previous timeout. Late server replies remain a game-test concern.
-In game: `/run TravelerLootPass("on",4.5,100)` and
+In game: `/run TravelerLootPass("on",4.5,50)` and
 `/run TravelerLootPass("off")`. Observer functions become available after the
 DLL's main-thread maintenance initializes. The mode defaults off. Repeated on
 updates parameters without resetting GUID history or starting another task.
 
 The DLL scans continuously, including when no corpse is nearby, and serializes
 native corpse interactions. It issues no target-selection or movement command.
-LootFrame OnShow is hidden while this mode owns the loot session; its OnHide
-handler is suppressed for that session so hiding does not close the loot request.
-Addon replacement frames and combat/movement behavior require game testing.
+LootFrame callbacks are no longer intercepted. A brief window may appear; native
+close behavior is preserved. Addons and combat/movement require game testing.
 Every loot slot (including money/quest slots) is attempted once per session.
 Bind confirmations are not accepted: `bind_confirmation_required` is reported;
 remaining or locked slots yield closed_with_items/loot_window_blocked. Unknown
@@ -150,6 +157,13 @@ at request time for successful sessions, not a proven server distance limit.
 Test 4.5/6/8/10 and 40+ corpses in game. All counters describe corpse sessions,
 not item counts; partial sessions count as failures. attempted includes retries;
 processed=succeeded+failed, so a failed then successful GUID contributes to both.
+Timing fields: last_guid (decimal string), trigger_speed (sampled units/sec),
+last_duration_ms, mean_duration_ms, max_duration_ms, pending_elapsed_ms and
+last_transition. moving_failures counts each failure reason when trigger speed
+exceeds 0.1 units/sec. Timing spans request through completion/failure, including
+late-response grace. These measurements do not prove server-side movement rules
+or guarantee manual-loot throughput. Concurrent/batch raw requests are not used:
+the existing client event stream cannot reliably correlate concurrent corpses.
 
 Legacy `TravelerLoot("all")`, `TravelerLoot("one")`, `TravelerLoot("stop")`
 retain 200ms / 20-corpse / 4.5-unit defaults and their bounded batch behavior.

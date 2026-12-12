@@ -835,7 +835,7 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
         }
 
         SetControlFont(CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT",
-            L"扫描4.5码，靠近3码拾取 / 100ms，默认关闭。\r\n"
+            L"靠近时4.5码内触发 / 50ms，默认关闭。\r\n"
             L"以下为原有拾取宏（可选中复制）：\r\n"
             L"拾取附近一轮：/run TravelerLoot(\"all\")\r\n"
             L"只拾取一具：/run TravelerLoot(\"one\")\r\n"
@@ -939,7 +939,7 @@ LRESULT CALLBACK RouteControlWindowProc(HWND window, UINT message, WPARAM wParam
         const std::string routeName = GetRouteName(window);
         switch (controlId) {
         case IDC_LOOTPASS_ON:
-            SendRouteUiCommand(window, "lootpass on 4.5 100");
+            SendRouteUiCommand(window, "lootpass on 4.5 50");
             return 0;
         case IDC_LOOTPASS_OFF:
             SendRouteUiCommand(window, "lootpass off");

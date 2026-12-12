@@ -22,4 +22,9 @@ int main() {
     const float shortTick = TurningMath::advance(0, 3, 0.005f);
     assert(std::fabs(shortTick - 0.15f * degree) < 0.000001f);
     std::cout << "Turning math checks passed\n";
+    for (float speed : {30.0f, 60.0f, 90.0f}) {
+        float value = 0;
+        for (int i = 0; i < 50; ++i) value = TurningMath::advance(value, 90 * degree, 0.020f, speed);
+        assert(std::fabs(value - speed * degree) < 0.0001f);
+    }
 }

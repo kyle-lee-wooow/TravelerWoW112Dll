@@ -1273,11 +1273,32 @@ bool g_lootPass = false;
 float g_lootMaxSuccessDistance = 0;
 std::string g_lootLastFailure;
 std::unordered_map<uint64_t, LootRetry::Failure> g_lootRetry;
+Vector3 g_lootSamplePosition{}, g_lootVelocity{};
+ULONGLONG g_lootSampleAt = 0, g_lootRequestAt = 0;
+float g_lootTriggerSpeed = 0;
+unsigned long long g_lootDurationTotal = 0, g_lootDurationLast = 0, g_lootDurationMax = 0;
+std::string g_lootTransition = "idle";
+std::unordered_map<std::string, unsigned> g_lootMovingFailures;
+
+void FinishLootTiming(const std::string& reason) {
+    g_lootDurationLast = GetTickCount64() - g_lootRequestAt;
+    g_lootDurationTotal += g_lootDurationLast;
+    g_lootDurationMax = (std::max)(g_lootDurationMax, g_lootDurationLast);
+    g_lootTransition = reason;
+}
+
+void ResetLootTiming() {
+    g_lootDurationTotal = g_lootDurationLast = g_lootDurationMax = 0;
+    g_lootTriggerSpeed = 0; g_lootSampleAt = 0;
+    g_lootVelocity = {}; g_lootMovingFailures.clear(); g_lootTransition = "scanning";
+}
 
 void RecordLootFailure(const std::string& reason) {
     ++g_lootFailed;
     g_lootLastFailure = reason;
     ++g_lootFailures[reason];
+    FinishLootTiming(reason);
+    if (g_lootTriggerSpeed > 0.1f) ++g_lootMovingFailures[reason];
     if (g_lootPass && g_lootBest) {
         if (LootRetry::temporary(reason)) g_lootRetry[g_lootBest] = {GetTickCount64(), g_lootDistance, LootRetry::cooldown(reason)};
         else g_lootRetry.erase(g_lootBest);
@@ -1297,11 +1318,26 @@ std::string LootStatusJson() {
         << ",\"retry_waiting\":" << g_lootRetry.size()
         << ",\"interaction_radius\":" << (g_lootPass ? (std::min)(g_lootRadius, 3.0f) : g_lootRadius)
         << ",\"no_response_timeout_ms\":" << LootRetry::responseTimeout(g_lootPass, false)
+        << ",\"approach_trigger_radius\":" << (std::min)(g_lootRadius, 4.5f)
+        << ",\"late_response_grace_ms\":200"
+        << ",\"trigger_speed\":" << g_lootTriggerSpeed
+        << ",\"last_guid\":" << HealingJsonString(std::to_string(g_lootBest))
+        << ",\"last_duration_ms\":" << g_lootDurationLast
+        << ",\"max_duration_ms\":" << g_lootDurationMax
+        << ",\"mean_duration_ms\":" << (g_lootSucceeded + g_lootFailed ? g_lootDurationTotal / (g_lootSucceeded + g_lootFailed) : 0)
+        << ",\"pending_elapsed_ms\":" << (g_lootPending ? GetTickCount64() - g_lootRequestAt : 0)
+        << ",\"last_transition\":" << HealingJsonString(g_lootTransition)
         << ",\"reason\":" << HealingJsonString(g_lootStatus) << ",\"failures\":{";
     bool first = true;
     for (const auto& failure : g_lootFailures) {
         if (!first) json << ',';
         first = false;
+        json << HealingJsonString(failure.first) << ':' << failure.second;
+    }
+    json << "},\"moving_failures\":{";
+    first = true;
+    for (const auto& failure : g_lootMovingFailures) {
+        if (!first) json << ','; first = false;
         json << HealingJsonString(failure.first) << ':' << failure.second;
     }
     json << "}}";
@@ -1342,7 +1378,9 @@ int __cdecl FindNearbyLoot(uint64_t guid, int) {
         || !ReadHealingMemory(descriptors + 0x23C, &flags, 4) || !(flags & 1)
         || !ReadHealingPosition(object, position)) return 1;
     const float distance = Distance3D(g_lootOrigin, position);
-    if (!LootRetry::withinInteractionRange(g_lootPass, distance)) return 1;
+    const float closing = (position.x - g_lootOrigin.x) * g_lootVelocity.x
+        + (position.y - g_lootOrigin.y) * g_lootVelocity.y;
+    if (!LootRetry::trigger(g_lootPass, distance, closing > 0.05f)) return 1;
     if (g_lootPass && retry != g_lootRetry.end() && !LootRetry::ready(retry->second, GetTickCount64(), distance)) return 1;
     if (distance < g_lootDistance) { g_lootDistance = distance; g_lootBest = guid; }
     return 1;
@@ -1380,6 +1418,9 @@ std::string LootNearbyOnce() {
         return "error: loot observer failed";
     g_lootAttempted.push_back(g_lootBest);
     g_lootLastTick = GetTickCount64();
+    g_lootRequestAt = g_lootLastTick;
+    g_lootTriggerSpeed = std::hypot(g_lootVelocity.x, g_lootVelocity.y);
+    g_lootTransition = "request_sent";
     ++g_lootRound;
     if (!object || !CallLootUnit(object)) {
         RecordLootFailure(object ? "interaction_failed" : "disappeared");
@@ -1400,6 +1441,7 @@ std::string StartNearbyLoot(bool all, unsigned interval = 200, unsigned limit = 
     g_lootSucceeded = g_lootFailed = g_lootRound = 0;
     g_lootFailures.clear();
     g_lootMaxSuccessDistance = 0; g_lootLastFailure.clear();
+    ResetLootTiming();
     g_lootInterval = interval; g_lootLimit = limit; g_lootRadius = radius; g_lootContinue = continuous;
     g_lootPlayer = GetPlayerGuid();
     g_lootStarted = GetTickCount64();
@@ -1420,6 +1462,7 @@ std::string StartLootPass(float radius, unsigned interval) {
         g_lootAttempted.clear(); g_lootFailures.clear(); g_lootLastFailure.clear();
         g_lootRetry.clear();
         g_lootSucceeded = g_lootFailed = g_lootRound = 0; g_lootMaxSuccessDistance = 0;
+        ResetLootTiming();
         g_lootPlayer = GetPlayerGuid(); g_lootStarted = GetTickCount64();
     }
     g_lootRadius = radius; g_lootInterval = interval; g_lootLimit = 200; g_lootContinue = true;
@@ -1430,6 +1473,15 @@ std::string StartLootPass(float radius, unsigned interval) {
 
 void TickNearbyLoot() {
     const ULONGLONG now = GetTickCount64();
+    Vector3 sample{};
+    if (ReadHealingPosition(GetLocalPlayer(), sample)) {
+        if (g_lootSampleAt && now > g_lootSampleAt) {
+            const float seconds = static_cast<float>(now - g_lootSampleAt) / 1000.0f;
+            g_lootVelocity = seconds <= 0.5f ? Vector3{(sample.x - g_lootSamplePosition.x) / seconds,
+                (sample.y - g_lootSamplePosition.y) / seconds, 0} : Vector3{};
+        }
+        if (now != g_lootSampleAt) { g_lootSamplePosition = sample; g_lootSampleAt = now; }
+    } else { g_lootSampleAt = 0; g_lootVelocity = {}; }
     if (!GetPlayerGuid()) { if (g_lootPending || g_lootAll.load()) StopNearbyLoot("logged_out"); return; }
     if (!EnsureNearbyLootLua()) return;
     double passRequest = 0;
@@ -1437,7 +1489,7 @@ void TickNearbyLoot() {
         ExecuteLuaOnMainThread("Traveler112LootPassRequest=0");
         if (passRequest == 2) { if (g_lootPass) StopNearbyLoot("world_changed_or_stopped"); }
         else if (passRequest == 1) {
-            double radius = 4.5, interval = 100;
+            double radius = 4.5, interval = 50;
             ReadHealingLuaGlobal("Traveler112LootPassRadius", &radius, nullptr, 0);
             ReadHealingLuaGlobal("Traveler112LootPassInterval", &interval, nullptr, 0);
             if (std::isfinite(radius) && radius >= 0.5 && radius <= 40 && interval >= 50 && interval <= 5000)
@@ -1475,11 +1527,17 @@ void TickNearbyLoot() {
             ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
         }
         else if (complete == 1 || state == 3) {
-            if (complete == 1) { ++g_lootSucceeded; g_lootRetry.erase(g_lootBest); g_lootMaxSuccessDistance = (std::max)(g_lootMaxSuccessDistance, g_lootDistance); }
+            if (complete == 1) { ++g_lootSucceeded; FinishLootTiming("slots_empty"); g_lootRetry.erase(g_lootBest); g_lootMaxSuccessDistance = (std::max)(g_lootMaxSuccessDistance, g_lootDistance); }
             else RecordLootFailure("closed_with_items");
             g_lootPending = false; ExecuteLuaOnMainThread("Traveler112LootActive=0");
         }
         else {
+            if (state == 2) g_lootTransition = "waiting_slot_updates";
+            const auto elapsed = now - g_lootLastTick;
+            if (LootRetry::lateResponseGrace(g_lootPass, state == 2, elapsed)) {
+                g_lootStatus = "waiting_late_response"; g_lootTransition = "late_response_grace";
+                return; // Keep observer active and do not CloseLoot or start another GUID.
+            }
             // Wait for the server/window instead of overwriting its current corpse.
             if (now - g_lootLastTick >= LootRetry::responseTimeout(g_lootPass, state == 2)) {
                 if (!g_lootContinue) StopNearbyLoot(state == 2 ? "loot_window_blocked" : "no_loot_response");
@@ -2286,7 +2344,7 @@ std::string HealingMemoryCommand(const std::string& input) {
     if (input == "lootpass status") return LootStatusJson();
     if (input == "lootpass on" || input.compare(0, 12, "lootpass on ") == 0) {
         std::istringstream args(input); std::string a, b, extra;
-        float radius = 4.5f; unsigned interval = 100;
+        float radius = 4.5f; unsigned interval = 50;
         args >> a >> b; args >> std::ws;
         if (!args.eof()) {
             if (!(args >> radius)) return "error: invalid lootpass radius";
