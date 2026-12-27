@@ -3086,25 +3086,42 @@ DWORD WINAPI RouteControlThread(LPVOID) {
     pipeNameBuilder << R"(\\.\pipe\TravelerRouteControl_PID_)" << GetCurrentProcessId();
     const std::string pipeName = pipeNameBuilder.str();
 
+    auto logPipeError = [](const char* operation, DWORD error) {
+        const std::string message = std::string("TravelerWoW112Dll: route pipe ")
+            + operation + " failed, WinError " + std::to_string(error) + "\n";
+        OutputDebugStringA(message.c_str());
+    };
+
+    HANDLE pipe = INVALID_HANDLE_VALUE;
     while (g_routeControlRunning.load()) {
-        HANDLE pipe = CreateNamedPipeA(
-            pipeName.c_str(),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-            1,
-            262144,
-            4096,
-            0,
-            nullptr);
+        // Keep the pipe name present between one-request client connections.
         if (pipe == INVALID_HANDLE_VALUE) {
-            Sleep(500);
-            continue;
+            HANDLE created = CreateNamedPipeA(
+                pipeName.c_str(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                1,
+                262144,
+                4096,
+                0,
+                nullptr);
+            if (created == INVALID_HANDLE_VALUE) {
+                logPipeError("create", GetLastError());
+                Sleep(500);
+                continue;
+            }
+            pipe = created;
         }
 
-        const BOOL connected = ConnectNamedPipe(pipe, nullptr)
-            ? TRUE
-            : GetLastError() == ERROR_PIPE_CONNECTED;
-        if (connected) {
+        const DWORD connectError = ConnectNamedPipe(pipe, nullptr)
+            ? ERROR_SUCCESS : GetLastError();
+        if (connectError == ERROR_OPERATION_ABORTED && !g_routeControlRunning.load())
+            break;
+        if (connectError != ERROR_SUCCESS && connectError != ERROR_PIPE_CONNECTED) {
+            // A client may close before ConnectNamedPipe observes the connection.
+            if (connectError != ERROR_NO_DATA)
+                logPipeError("connect", connectError);
+        } else if (g_routeControlRunning.load()) {
             char buffer[1024]{};
             DWORD bytesRead = 0;
             if (ReadFile(pipe, buffer, sizeof(buffer) - 1, &bytesRead, nullptr) && bytesRead > 0) {
@@ -3116,9 +3133,17 @@ DWORD WINAPI RouteControlThread(LPVOID) {
                 FlushFileBuffers(pipe);
             }
         }
-        DisconnectNamedPipe(pipe);
-        CloseHandle(pipe);
+        if (!DisconnectNamedPipe(pipe)) {
+            const DWORD error = GetLastError();
+            if (error != ERROR_PIPE_NOT_CONNECTED) {
+                logPipeError("disconnect", error);
+                CloseHandle(pipe);
+                pipe = INVALID_HANDLE_VALUE;
+            }
+        }
     }
+    if (pipe != INVALID_HANDLE_VALUE)
+        CloseHandle(pipe);
     return 0;
 }
 
