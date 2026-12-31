@@ -87,6 +87,31 @@ bool readCamera(HighlightProjection::Camera& result) {
     return true;
 }
 
+bool targetPosition(void* object, Vector3& position, bool& removed, float& lift) {
+    removed = !object;
+    if (!object) return false;
+    const uintptr_t base = reinterpret_cast<uintptr_t>(object);
+    uint32_t type = 0;
+    if (!ReadHealingMemory(base + offset_ObjectType, &type, 4)) return false;
+    if (type == kGameObjectType) {
+        uintptr_t fields = 0;
+        uint32_t objectType = 0, state = 0;
+        if (!ReadHealingMemory(base + offset_ObjectDescriptor, &fields, sizeof(fields))
+            || !fields || !ReadHealingMemory(fields + kGameObjectTypeField, &objectType, 4)
+            || !ReadHealingMemory(fields + kGameObjectStateField, &state, 4))
+            return false;
+        // Vanilla chests are READY (1) before opening.
+        removed = objectType == 3 && state != 1;
+        lift = 1.0f;
+        return !removed && ReadGameObjectPosition(fields, position);
+    }
+    if (type != 3) return false;
+    const auto state = ReadCreatureLootState(object);
+    removed = state.deadValid && state.dead;
+    lift = 3.0f;
+    return state.deadValid && !removed && ReadHealingPosition(object, position);
+}
+
 void tick() {
     if (marks.empty()) return;
     const ULONGLONG now = GetTickCount64();
@@ -114,15 +139,15 @@ void tick() {
     for (auto entry = marks.begin(); entry != marks.end();) {
         const uint64_t guid = entry->first;
         void* object = HealingObjectByGuid(guid);
-        const auto state = ReadCreatureLootState(object);
-        const bool removed = !object || (state.deadValid && state.dead);
-        std::string reason = !object ? "guid_missing" : state.deadValid && state.dead ? "dead"
-            : !state.deadValid ? "health_unavailable" : !cameraReady ? "camera_unavailable" : "position_unavailable";
         Vector3 position{};
+        bool removed = false;
+        float lift = 0;
+        const bool ready = targetPosition(object, position, removed, lift);
+        std::string reason = !object ? "guid_missing" : removed ? "target_inactive"
+            : !ready ? "position_unavailable" : "camera_unavailable";
         float u = 0, v = 0;
-        if (!removed && state.deadValid && cameraReady && ReadHealingPosition(object, position)) {
-            // Base position is at the feet. A fixed 3-world-unit lift anchors above humanoid heads.
-            const HighlightProjection::Point head{position.x, position.y, position.z + 3.0f};
+        if (ready && cameraReady) {
+            const HighlightProjection::Point head{position.x, position.y, position.z + lift};
             const auto result = HighlightProjection::project(camera, head, u, v);
             reason = result == HighlightProjection::Result::visible ? "projected"
                 : result == HighlightProjection::Result::behind ? "behind_camera"
@@ -181,16 +206,17 @@ std::string command(const std::string& input) {
     }
     if (!(args >> icon) || (args >> extra) || id.empty() || id.size() > 20
         || id.find_first_not_of("0123456789") != std::string::npos)
-        return "error: use highlight <decimal guid> <skull|star|circle|diamond|moon|triangle> or highlight clear|status";
+        return "error: use highlight <decimal guid> <skull|star|circle|diamond|moon|triangle|square> or highlight clear|status";
     uint64_t guid = 0;
     std::istringstream number(id);
-    if (!(number >> guid) || !guid) return "error: invalid creature guid";
+    if (!(number >> guid) || !guid) return "error: invalid object guid";
     unsigned index = 0;
     if (icon == "star") index = 1;
     else if (icon == "circle") index = 2;
     else if (icon == "diamond") index = 3;
     else if (icon == "triangle") index = 4;
     else if (icon == "moon") index = 5;
+    else if (icon == "square") index = 6;
     else if (icon == "skull") index = 8;
     else return "error: unsupported highlight icon";
     if (!supported()) return "error: unsupported camera client signature";
@@ -200,10 +226,11 @@ std::string command(const std::string& input) {
         return "error: camera unavailable (" + cameraFailure + "); use highlight status";
     }
     void* object = HealingObjectByGuid(guid);
-    uint32_t type = 0;
-    const auto state = ReadCreatureLootState(object);
-    if (!object || !ReadHealingMemory(reinterpret_cast<uintptr_t>(object) + 0x14, &type, 4) || type != 3
-        || !state.deadValid || state.dead) return "error: living visible creature unavailable";
+    Vector3 position{};
+    bool removed = false;
+    float lift = 0;
+    if (!targetPosition(object, position, removed, lift))
+        return "error: visible highlight target unavailable";
     if (marks.size() >= 64 && !marks.count(guid)) return "error: highlight limit 64 reached";
     uintptr_t currentManager = 0;
     uint32_t currentMap = 0;

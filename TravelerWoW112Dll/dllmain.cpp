@@ -1642,6 +1642,16 @@ CreatureLootState ReadCreatureLootState(void* object) {
     state.lootable = (flags & 1) != 0;
     return state;
 }
+constexpr uintptr_t kObjectEntryField = 0x03 * sizeof(uint32_t);
+constexpr uintptr_t kGameObjectStateField = 0x0E * sizeof(uint32_t);
+constexpr uintptr_t kGameObjectPositionField = 0x0F * sizeof(uint32_t);
+constexpr uintptr_t kGameObjectTypeField = 0x15 * sizeof(uint32_t);
+
+bool ReadGameObjectPosition(uintptr_t fields, Vector3& position) {
+    return fields && ReadHealingMemory(fields + kGameObjectPositionField, &position, 12)
+        && std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+}
+
 #include "highlight_control.h"
 #include "cast_guid.h"
 
@@ -1673,11 +1683,11 @@ int __fastcall CollectGameObject(int, int, uint64_t guid) {
         || kind != kGameObjectType
         || !ReadHealingMemory(object + offset_ObjectDescriptor, &fields, sizeof(fields))
         || !fields
-        || !ReadHealingMemory(fields + 0x03 * 4, &row.entry, 4) || !row.entry
+        || !ReadHealingMemory(fields + kObjectEntryField, &row.entry, 4) || !row.entry
         || !ReadHealingMemory(fields + 0x09 * 4, &row.flags, 4)
-        || !ReadHealingMemory(fields + 0x0E * 4, &row.state, 4)
-        || !ReadHealingMemory(fields + 0x15 * 4, &row.type, 4)
-        || !ReadHealingMemory(fields + 0x0F * 4, &row.position, 12))
+        || !ReadHealingMemory(fields + kGameObjectStateField, &row.state, 4)
+        || !ReadHealingMemory(fields + kGameObjectTypeField, &row.type, 4)
+        || !ReadGameObjectPosition(fields, row.position))
         return 1;
     row.distance = Distance3D(scan->origin, row.position);
     if (std::isfinite(row.distance) && row.distance <= scan->radius)
