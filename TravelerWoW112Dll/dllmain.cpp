@@ -1645,6 +1645,82 @@ CreatureLootState ReadCreatureLootState(void* object) {
 #include "highlight_control.h"
 #include "cast_guid.h"
 
+struct ScannedGameObject {
+    uint64_t guid;
+    uint32_t entry, type, state, flags;
+    Vector3 position;
+    float distance;
+};
+
+struct GameObjectScan {
+    Vector3 origin{};
+    float radius = 0;
+    std::vector<ScannedGameObject> rows;
+};
+
+// Used only during synchronous enumeration on the game thread.
+GameObjectScan* g_gameObjectScan = nullptr;
+
+int __fastcall CollectGameObject(int, int, uint64_t guid) {
+    auto* scan = g_gameObjectScan;
+    const uintptr_t object = reinterpret_cast<uintptr_t>(HealingObjectByGuid(guid));
+    uintptr_t fields = 0;
+    uint32_t kind = 0;
+    ScannedGameObject row{};
+    row.guid = guid;
+    // Vanilla update fields are indexed in DWORDs.
+    if (!scan || !object || !ReadHealingMemory(object + offset_ObjectType, &kind, 4)
+        || kind != kGameObjectType
+        || !ReadHealingMemory(object + offset_ObjectDescriptor, &fields, sizeof(fields))
+        || !fields
+        || !ReadHealingMemory(fields + 0x03 * 4, &row.entry, 4) || !row.entry
+        || !ReadHealingMemory(fields + 0x09 * 4, &row.flags, 4)
+        || !ReadHealingMemory(fields + 0x0E * 4, &row.state, 4)
+        || !ReadHealingMemory(fields + 0x15 * 4, &row.type, 4)
+        || !ReadHealingMemory(fields + 0x0F * 4, &row.position, 12))
+        return 1;
+    row.distance = Distance3D(scan->origin, row.position);
+    if (std::isfinite(row.distance) && row.distance <= scan->radius)
+        scan->rows.push_back(row);
+    return 1;
+}
+
+std::string ReadGameObjects(const std::string& input) {
+    constexpr size_t limit = 200;
+    GameObjectScan scan;
+    scan.radius = 600;
+    std::istringstream args(input);
+    std::string command, extra;
+    args >> command;
+    if (input != "objects" && (!(args >> scan.radius) || (args >> extra)
+        || !std::isfinite(scan.radius) || scan.radius <= 0 || scan.radius > 1000))
+        return "error: use objects [radius in (0, 1000]]";
+    if (!ReadHealingPosition(GetLocalPlayer(), scan.origin))
+        return R"({"available":false,"truncated":false,"objects":[]})";
+    g_gameObjectScan = &scan;
+    EnumerateVisibleObjects(reinterpret_cast<void*>(CollectGameObject), 0);
+    g_gameObjectScan = nullptr;
+    std::sort(scan.rows.begin(), scan.rows.end(), [](const auto& a, const auto& b) {
+        return a.distance == b.distance ? a.guid < b.guid : a.distance < b.distance;
+    });
+    std::ostringstream json;
+    json << "{\"available\":true,\"truncated\":" << (scan.rows.size() > limit ? "true" : "false")
+         << ",\"total\":" << scan.rows.size() << ",\"objects\":[";
+    for (size_t i = 0; i < (std::min)(limit, scan.rows.size()); ++i) {
+        const auto& row = scan.rows[i];
+        const auto name = HealingObjectName(row.guid);
+        if (i) json << ',';
+        json << "{\"guid\":\"" << row.guid << "\",\"entry\":" << row.entry
+             << ",\"name\":" << (name.empty() ? "null" : HealingJsonString(name))
+             << ",\"x\":" << row.position.x << ",\"y\":" << row.position.y
+             << ",\"z\":" << row.position.z << ",\"distance\":" << row.distance
+             << ",\"type\":" << row.type << ",\"state\":" << row.state
+             << ",\"flags\":" << row.flags << '}';
+    }
+    json << "]}";
+    return json.str();
+}
+
 std::vector<std::string> g_enemyRows;
 bool g_enemyTruncated = false;
 Vector3 g_enemyOrigin{};
@@ -2247,6 +2323,7 @@ std::string HealingMemoryCommand(const std::string& input) {
     }
     if (input == "luaquery") return ExecuteHealingLuaQuery("");
     if (input.compare(0, 9, "luaquery ") == 0) return ExecuteHealingLuaQuery(input.substr(9));
+    if (input == "objects" || input.compare(0, 8, "objects ") == 0) return ReadGameObjects(input);
     if (input == "enemies" || input.compare(0, 8, "enemies ") == 0) return ReadHealingEnemies(input);
     if (input == "speed" || input.compare(0, 6, "speed ") == 0) {
         std::istringstream parser(input);
@@ -2967,7 +3044,7 @@ std::string HandleRouteCommand(const std::string& input) {
         if (!routeName.empty()) return R"({"ok":false,"error":"guild commands take no arguments"})";
         return DispatchHealingMemory(command);
     }
-    if (command == "luaquery" || command == "enemies" || command == "healstate" || command == "spells" || command == "cooldown" || command == "calibrate" || command == "calibrate_class") {
+    if (command == "luaquery" || command == "objects" || command == "enemies" || command == "healstate" || command == "spells" || command == "cooldown" || command == "calibrate" || command == "calibrate_class") {
         return DispatchHealingMemory(input);
     }
     if (command == "stopcast") {
