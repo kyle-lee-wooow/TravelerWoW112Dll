@@ -1268,6 +1268,7 @@ unsigned g_lootInterval = 200, g_lootLimit = 20, g_lootRound = 0;
 float g_lootRadius = 4.5f;
 bool g_lootContinue = false;
 unsigned g_lootSucceeded = 0, g_lootFailed = 0;
+unsigned g_lootSkippedUnique = 0, g_lootSkippedBind = 0;
 std::unordered_map<std::string, unsigned> g_lootFailures;
 bool g_lootPass = false;
 float g_lootMaxSuccessDistance = 0;
@@ -1288,6 +1289,7 @@ void FinishLootTiming(const std::string& reason) {
 }
 
 void ResetLootTiming() {
+    g_lootSkippedUnique = g_lootSkippedBind = 0;
     g_lootDurationTotal = g_lootDurationLast = g_lootDurationMax = 0;
     g_lootTriggerSpeed = 0; g_lootSampleAt = 0;
     g_lootVelocity = {}; g_lootMovingFailures.clear(); g_lootTransition = "scanning";
@@ -1311,6 +1313,8 @@ std::string LootStatusJson() {
         << ",\"attempted\":" << g_lootAttempted.size()
         << ",\"processed\":" << g_lootSucceeded + g_lootFailed
         << ",\"succeeded\":" << g_lootSucceeded << ",\"failed\":" << g_lootFailed
+        << ",\"skipped_unique\":" << g_lootSkippedUnique
+        << ",\"skipped_bind\":" << g_lootSkippedBind
         << ",\"enabled\":" << (g_lootPass ? "true" : "false")
         << ",\"radius\":" << g_lootRadius << ",\"interval_ms\":" << g_lootInterval
         << ",\"observed_max_success_distance\":" << (g_lootSucceeded ? std::to_string(g_lootMaxSuccessDistance) : "null")
@@ -1414,7 +1418,7 @@ std::string LootNearbyOnce() {
     if (!EnumerateLootCorpses()) return "error: corpse enumeration unavailable";
     if (!g_lootBest) return "empty";
     void* object = HealingObjectByGuid(g_lootBest);
-    if (!ExecuteLuaOnMainThread("Traveler112LootState=1; Traveler112LootItems=0; Traveler112LootActive=1; Traveler112LootComplete=0; Traveler112LootFailure=nil"))
+    if (!ExecuteLuaOnMainThread("Traveler112LootState=1; Traveler112LootItems=0; Traveler112LootActive=1; Traveler112LootComplete=0; Traveler112LootFailure=nil; Traveler112LootSkippedUnique=0; Traveler112LootSkippedBind=0"))
         return "error: loot observer failed";
     g_lootAttempted.push_back(g_lootBest);
     g_lootLastTick = GetTickCount64();
@@ -1521,9 +1525,24 @@ void TickNearbyLoot() {
         ReadHealingLuaGlobal("Traveler112LootFailure", nullptr, failure, sizeof(failure));
         double complete = 0;
         ReadHealingLuaGlobal("Traveler112LootComplete", &complete, nullptr, 0);
+        double skippedUnique = 0, skippedBind = 0;
+        ReadHealingLuaGlobal("Traveler112LootSkippedUnique", &skippedUnique, nullptr, 0);
+        ReadHealingLuaGlobal("Traveler112LootSkippedBind", &skippedBind, nullptr, 0);
+        const bool skipped = skippedUnique > 0 || skippedBind > 0;
+        if (failure[0] || complete == 1 || state == 3 ||
+            (skipped && now - g_lootLastTick >= LootRetry::responseTimeout(g_lootPass, true))) {
+            g_lootSkippedUnique += static_cast<unsigned>(skippedUnique);
+            g_lootSkippedBind += static_cast<unsigned>(skippedBind);
+        }
         if (failure[0]) {
             if (!strcmp(failure, "inventory_full")) { StopNearbyLoot("inventory_full"); return; }
             RecordLootFailure(failure); g_lootPending = false;
+            ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
+        }
+        else if (skipped && (state == 3 ||
+                 now - g_lootLastTick >= LootRetry::responseTimeout(g_lootPass, true))) {
+            FinishLootTiming("skipped_loot_slots");
+            g_lootPending = false;
             ExecuteLuaOnMainThread("Traveler112LootActive=0; CloseLoot()");
         }
         else if (complete == 1 || state == 3) {
@@ -1576,6 +1595,38 @@ uint64_t HealingUnitGuid(const char* token) {
 
 std::string QuoteHealingLua(const std::string& value);
 #include "backward_control.h"
+
+// Request-driven CTM retry: no movement is reasserted without a fresh request.
+struct ForwardMoveRequest {
+    uint64_t player = 0;
+    Vector3 target{};
+    ULONGLONG progressAt = 0;
+    double distance = 0;
+};
+ForwardMoveRequest g_forwardMove;
+
+bool ExecuteForwardMove(const Vector3& current, const Vector3& target) {
+    const auto now = GetTickCount64();
+    const auto player = GetPlayerGuid();
+    const double remaining = std::hypot(current.x - target.x, current.y - target.y);
+    auto& move = g_forwardMove;
+    const bool sameTarget = player && player == move.player
+        && std::hypot(target.x - move.target.x, target.y - move.target.y) <= 0.25;
+    if (sameTarget && remaining > 1.0) {
+        if (remaining < move.distance - 0.15) {
+            move.distance = remaining;
+            move.progressAt = now;
+        }
+        if (now - move.progressAt < 650) return true;
+    }
+    if (!ExecuteClickToMoveOnMainThread(ClickToMoveType::Move, target)) {
+        move = {};
+        return false;
+    }
+    move = {player, target, now, remaining};
+    return true;
+}
+
 #include "ground_target.h"
 
 struct HealingTargetSnapshot {
@@ -2404,6 +2455,7 @@ std::string HealingMemoryCommand(const std::string& input) {
 #endif
     }
     if (input == "stopmove") {
+        g_forwardMove = {};
         BackwardControl::stop("stopped", true);
         g_playing.store(false);
         Vector3 current{};
@@ -2420,11 +2472,11 @@ std::string HealingMemoryCommand(const std::string& input) {
             return "error: use moveto <finite x> <finite y>";
         Vector3 destination{};
         if (!ReadHealingPosition(GetLocalPlayer(), destination)) return "error: player position unavailable";
+        const Vector3 current = destination;
         destination.x = x;
         destination.y = y;
         BackwardControl::stop("moveto", true);
-        // One-shot CTM: no maintenance loop may reassert after manual input.
-        return ExecuteClickToMoveOnMainThread(ClickToMoveType::Move, destination)
+        return ExecuteForwardMove(current, destination)
             ? "ok" : "error: moveto failed";
     }
     if (input == "lootpass off") { if (g_lootPass) StopNearbyLoot("stopped"); return "ok"; }

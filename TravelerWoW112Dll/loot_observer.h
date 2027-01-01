@@ -48,7 +48,8 @@ if not Traveler112LootFrame then
    Traveler112LootPassRequest=2 Traveler112LootPass=0
    Traveler112LootRequest=0 Traveler112LootActive=0 Traveler112LootState=0
   elseif event=='LOOT_BIND_CONFIRM' and Traveler112LootActive==1 then
-   Traveler112LootFailure='bind_confirmation_required'
+   Traveler112LootSkippedBind=(Traveler112LootSkippedBind or 0)+1
+   if StaticPopup_Hide then StaticPopup_Hide('LOOT_BIND') end
   elseif event=='LOOT_OPENED' and Traveler112LootActive==1 then
    Traveler112LootState=2
    Traveler112LootItems=GetNumLootItems() or 0
@@ -60,6 +61,9 @@ if not Traveler112LootFrame then
    if Traveler112LootItems==0 then finishEmptyLoot() end
   elseif event=='UI_ERROR_MESSAGE' and Traveler112LootActive==1 then
    if arg1==ERR_INV_FULL then Traveler112LootFailure='inventory_full'
+   elseif ERR_LOOT_UNIQUE_ITEM and arg1==ERR_LOOT_UNIQUE_ITEM or
+          ERR_ITEM_MAX_COUNT and arg1==ERR_ITEM_MAX_COUNT then
+    Traveler112LootSkippedUnique=(Traveler112LootSkippedUnique or 0)+1
    elseif arg1==ERR_TOO_FAR_TO_INTERACT or arg1==ERR_OUT_OF_RANGE then Traveler112LootFailure='out_of_range'
    else Traveler112LootFailure='game_error' end
   elseif event=='LOOT_CLOSED' and Traveler112LootActive==1 then
